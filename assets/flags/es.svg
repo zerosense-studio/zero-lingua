@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" id="flag-icons-es" viewBox="0 0 640 480">
+  <path fill="#aa151b" d="M0 0h640v480H0z"/>
+  <path fill="#f1bf00" d="M0 120h640v240H0z"/>
+  <g transform="translate(106 168)">
+    <path fill="#c60b1e" d="M36 22c0-10 14-18 32-18s32 8 32 18l-8 14H44z"/>
+    <path fill="#f1bf00" d="M40 24h56v12H40zm24-22h8v12h-8zm-4 4h16v4H60z"/>
+    <path fill="#d4d4d4" d="M12 44h16v84H12zm96 0h16v84h-16z"/>
+    <path fill="#f1bf00" d="M8 36h24v10H8zm96 0h24v10h-24zM8 124h24v10H8zm96 0h24v10h-24z"/>
+    <path fill="#c60b1e" d="M6 68l28 18v12L6 80zm124 0-28 18v12l28-18z"/>
+    <path fill="#c60b1e" d="M34 40h34v44H34z"/>
+    <path fill="#fff" d="M68 40h34v44H68z"/>
+    <path fill="#f1bf00" d="M34 84h34v48c-20 0-34-10-34-26z"/>
+    <path fill="#c60b1e" d="M40 84h6v36h-6zm12 0h6v44h-6zm12 0h4v48h-4z"/>
+    <path fill="#c60b1e" d="M68 84h34v22c0 16-14 26-34 26z"/>
+    <path fill="#f1bf00" d="M46 50h10v24H46zm-4-4h18v6H42z"/>
+    <path fill="#b22234" d="M78 50h14v24H78z"/>
+    <path fill="#f1bf00" d="M74 92h22v18H74z"/>
+    <ellipse cx="68" cy="84" rx="11" ry="14" fill="#0039a6" stroke="#c60b1e" stroke-width="3"/>
+    <path fill="#fff" d="M58 118c4 10 16 10 20 0-6-4-14-4-20 0z"/>
+  </g>
+</svg>

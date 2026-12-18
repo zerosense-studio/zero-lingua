@@ -1,0 +1,20 @@
+{
+	"$schema": "https://schemas.wp.org/trunk/block.json",
+	"apiVersion": 3,
+	"name": "zero-lingua/switcher",
+	"title": "Language Switcher",
+	"category": "widgets",
+	"description": "Links to this page in every published language. Place it in your header, next to the navigation.",
+	"keywords": [ "language", "switcher", "translation", "zero lingua" ],
+	"textdomain": "zero-lingua",
+	"attributes": {
+		"design": { "type": "string" },
+		"showFlags": { "type": "boolean" },
+		"showNames": { "type": "boolean" },
+		"hideActive": { "type": "boolean" }
+	},
+	"supports": {
+		"html": false
+	},
+	"editorScript": "file:./index.js"
+}

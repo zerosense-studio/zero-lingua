@@ -1,0 +1,1192 @@
+[
+	{
+		"name": "site_status",
+		"title": "Site translation status",
+		"description": "The site's translation shape: the source language and every target language with its `live` flag (an offline language redirects visitors to the source until it goes live). Call this first — every other tool needs a valid target language `code` from here. Typical session: site_status (languages) → get_settings (writing style, tone and glossary) → pending_overview / list_items / item_strings (read untranslated or draft strings) → translate the text directly yourself and call save_translations (the default way to translate) → optionally approve_item (one page) or approve_set (a set or specific hashes, requires publish rights and zl:approve on Remote MCP). Do NOT call translate_set unless the user explicitly asks to use the site's own configured AI engine or background queue (follow queued jobs with queue_status). Marking a brand or a name as «keep original» stays with a person in the panel.",
+		"method": "GET",
+		"route": "site-status",
+		"cap": "translate",
+		"scope": "zl:read",
+		"output": {
+			"type": "object",
+			"properties": {
+				"source": {
+					"type": "object",
+					"additionalProperties": true
+				},
+				"languages": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"additionalProperties": true
+					}
+				}
+			},
+			"additionalProperties": true
+		},
+		"annotations": {
+			"readonly": true,
+			"destructive": false,
+			"idempotent": true
+		}
+	},
+	{
+		"name": "pending_overview",
+		"title": "Pending work overview",
+		"description": "Per-language progress across the site: string counts (total / translated / approved) and item counts by status (`translated`, `needs_review` = translated but not signed off, `partial`, `untranslated`). Each language also carries `words`: the same items counted in the panel's vocabulary — `translated`, `needs_review`, `in_progress`, `not_translated` — which are the words a selector's `status` takes in translate_set and approve_set. An item with nothing to translate in a language (only locked texts, figures with a unit or machine values, or a language it does not exist in) is counted in `items.none` and in no word. Only approved text serves (an AI text the owner publishes without review counts as approved here), so `needs_review` work is NOT live yet. The scan is bounded: when `scanned.complete` is false, drill into list_items per type for the rest. Use this to answer “what's left to do, where?”.",
+		"method": "GET",
+		"route": "pending-overview",
+		"cap": "translate",
+		"scope": "zl:read",
+		"output": {
+			"type": "object",
+			"properties": {
+				"languages": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"additionalProperties": true
+					}
+				},
+				"scanned": {
+					"type": "object",
+					"additionalProperties": true
+				}
+			},
+			"additionalProperties": true
+		},
+		"annotations": {
+			"readonly": true,
+			"destructive": false,
+			"idempotent": true
+		}
+	},
+	{
+		"name": "list_items",
+		"title": "List translatable items",
+		"description": "One content type's items with per-language status. `type` is `page`, `wp_template` (templates), `wp_block` (components), `terms`, `menus`, `forms`, `json-loops`, `strings` (the pool of site-wide strings no other item holds), or any public post-type slug (`post`, custom types). Paginate with offset/limit; `search` filters by text. Each item carries `id` and `kind` — pass those to item_strings, or as a selector's `targets`. The same `type` words are a selector's `scope.type`; for `strings` the answer also lists the pool's `kinds`, for `terms` its `taxonomies` — the values a selector's `kinds` / `taxonomies` filters take. A post's `status` is its STATE: its own text and the posts its query loops show, each of those one unit — a page whose own text is done reads `in_progress` while a card it shows owes work. Its rows in `langs` carry `loops`, the ids of those cards that owe work in that language (each an item of its own, kind `post`), and `loopsDrafts`, those whose only debt is drafts — approve clears them, translate sends only their untranslated figures with a unit (in no count); the counts stay the post's own text. Read each item with item_strings (filtering by `lang` and `status: \"untranslated\"` or `\"pending\"`), translate the strings directly yourself and save them with save_translations. Use `kinds` (for `strings`) or `taxonomies` (for `terms`) to narrow the list; only pass a `scope` to approve_set (to approve many items at once) or translate_set (if the user explicitly asks for the site's own AI engine).",
+		"method": "GET",
+		"route": "list-items",
+		"cap": "translate",
+		"scope": "zl:read",
+		"input": {
+			"type": "object",
+			"properties": {
+				"type": {
+					"type": "string",
+					"description": "page | wp_template | wp_block | terms | menus | forms | json-loops | strings | a public post-type slug"
+				},
+				"offset": {
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 9007199254740991
+				},
+				"limit": {
+					"description": "default 30, max 100",
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 100
+				},
+				"search": {
+					"description": "text filter",
+					"type": "string"
+				},
+				"kinds": {
+					"description": "comma-separated kind keys when type is \"strings\"",
+					"type": "string"
+				},
+				"taxonomies": {
+					"description": "comma-separated taxonomy slugs when type is \"terms\"",
+					"type": "string"
+				}
+			},
+			"required": [
+				"type"
+			],
+			"additionalProperties": false
+		},
+		"output": {
+			"type": "object",
+			"properties": {
+				"items": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"additionalProperties": true
+					}
+				},
+				"total": {
+					"type": "integer"
+				},
+				"offset": {
+					"type": "integer"
+				},
+				"at": {
+					"type": "string"
+				},
+				"kinds": {
+					"type": "object",
+					"additionalProperties": true
+				},
+				"taxonomies": {
+					"type": "object",
+					"additionalProperties": true
+				}
+			},
+			"additionalProperties": true
+		},
+		"annotations": {
+			"readonly": true,
+			"destructive": false,
+			"idempotent": true
+		}
+	},
+	{
+		"name": "item_strings",
+		"title": "Read an item's strings",
+		"description": "An item's translatable strings: each with its stable `hash`, the `source` text, existing `translations` per language, and review `meta` (draft vs approved, human vs AI origin). `kind` is `post`/`component`, `term`, `menu` or `form` (numeric id), `loop` (the loop's key), or `string` (there the id IS the hash). Pass `lang` to return only that language's translations and `meta`, `status` (`untranslated` | `draft` | `needs_review` | `pending` | `all`, requires `lang`) to read only what still needs work, and `offset`/`limit` (max 200) to paginate large items (`total` and `has_more` report the full filtered size). The hashes are what save_translations needs. Source text may contain placeholder tokens wrapped in ⟦ ⟧ (dynamic values, inline markup) — they must survive translation exactly.",
+		"method": "GET",
+		"route": "item-strings",
+		"cap": "translate",
+		"scope": "zl:read",
+		"input": {
+			"type": "object",
+			"properties": {
+				"id": {
+					"type": "string",
+					"description": "post/component/term/menu/form ID, loop key, or the string hash itself"
+				},
+				"kind": {
+					"description": "default post",
+					"type": "string",
+					"enum": [
+						"post",
+						"component",
+						"term",
+						"menu",
+						"form",
+						"loop",
+						"string"
+					]
+				},
+				"lang": {
+					"description": "narrow translations and meta to one target language code",
+					"type": "string"
+				},
+				"status": {
+					"description": "filter strings in `lang` (requires `lang`): untranslated, draft/needs_review, or pending (both)",
+					"type": "string",
+					"enum": [
+						"all",
+						"untranslated",
+						"draft",
+						"needs_review",
+						"pending"
+					]
+				},
+				"offset": {
+					"description": "pagination offset over the filtered strings",
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 9007199254740991
+				},
+				"limit": {
+					"description": "page size (max 200); omit to return all",
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 200
+				}
+			},
+			"required": [
+				"id"
+			],
+			"additionalProperties": false
+		},
+		"output": {
+			"type": "object",
+			"properties": {
+				"strings": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"additionalProperties": true
+					}
+				},
+				"slug": {
+					"type": "object",
+					"additionalProperties": true
+				},
+				"at": {
+					"type": "string"
+				},
+				"printed": {
+					"type": "boolean"
+				},
+				"total": {
+					"type": "integer"
+				},
+				"offset": {
+					"type": "integer"
+				},
+				"limit": {
+					"type": "integer"
+				},
+				"has_more": {
+					"type": "boolean"
+				}
+			},
+			"additionalProperties": true
+		},
+		"annotations": {
+			"readonly": true,
+			"destructive": false,
+			"idempotent": true
+		}
+	},
+	{
+		"name": "save_translations",
+		"title": "Save translations you produced",
+		"description": "DEFAULT way to translate: write translations YOU produced directly, following the site brief, tone and glossary from get_settings. Do not call translate_set unless the user explicitly asks to use the site's own AI engine. Every entry must carry a `hash` from item_strings — source-only entries are rejected on this surface. Placeholder tokens wrapped in ⟦ ⟧ must be preserved in the translation EXACTLY as they appear in the source, or that entry is skipped. One translation serves every value a token takes: when the value changes the word before it (Catalan de → d', French le → l'), rewrite the sentence so it does not depend on it, e.g. «Veure la carta: ⟦0⟧», not «Veure la carta de ⟦0⟧». Inline HTML holds to the same rule: when the source carries tags (a link, a bold), the translation must carry the same tags, in the same order, with the same attributes — adding, repointing or dropping one gets the entry skipped. Saves land as DRAFTS behind the review gate: nothing new serves publicly until approve_item or approve_set (or a human in the panel) signs it off, and a text already live keeps serving until then — unless the site owner chose «publish AI without review» (settings → automation) everywhere or for the type of every page holding the text: then a save serves at once, marked «to approve · live» (nobody has read it). The response's `review` says which: \"approved\" only when every saved entry is live, \"draft\" otherwise; never treat a save as published without it. The response reports `saved` and `skipped` honestly, and `skipped_at` lists the indexes of the skipped entries, `skipped_why` the reason of each by index; skipped means a guard refused it (placeholder or markup mismatch, rights, unknown hash, `translation_locked`: a person locked that translation), not a partial success. Saving the same text again changes nothing. A text that needs no translation (a brand, a wine, a name) is never saved as a copy of its source: leave it for a person to mark «keep original» in the panel.",
+		"method": "POST",
+		"route": "save-translations",
+		"cap": "translate",
+		"scope": "zl:translate",
+		"input": {
+			"type": "object",
+			"properties": {
+				"lang": {
+					"description": "default target language for entries that omit lang",
+					"type": "string"
+				},
+				"entries": {
+					"minItems": 1,
+					"maxItems": 500,
+					"type": "array",
+					"items": {
+						"type": "object",
+						"properties": {
+							"hash": {
+								"type": "string",
+								"description": "the string hash from item_strings"
+							},
+							"text": {
+								"type": "string",
+								"description": "the translated text, placeholders ⟦…⟧ and inline tags intact"
+							},
+							"lang": {
+								"type": "string"
+							}
+						},
+						"required": [
+							"hash",
+							"text"
+						],
+						"additionalProperties": false
+					}
+				}
+			},
+			"required": [
+				"entries"
+			],
+			"additionalProperties": false
+		},
+		"output": {
+			"type": "object",
+			"properties": {
+				"saved": {
+					"type": "integer"
+				},
+				"skipped": {
+					"type": "integer"
+				},
+				"skipped_at": {
+					"type": "array",
+					"items": {
+						"type": "integer"
+					}
+				},
+				"skipped_why": {
+					"type": "object",
+					"additionalProperties": true
+				},
+				"changed": {
+					"type": "object",
+					"additionalProperties": true
+				},
+				"locked_at": {
+					"type": "array",
+					"items": {
+						"type": "integer"
+					}
+				},
+				"set_aside_at": {
+					"type": "array",
+					"items": {
+						"type": "integer"
+					}
+				},
+				"kept_at": {
+					"type": "object",
+					"additionalProperties": true
+				},
+				"cleared": {
+					"type": "integer"
+				},
+				"undo": {
+					"type": [
+						"object",
+						"null"
+					],
+					"additionalProperties": true
+				},
+				"unpublished": {
+					"type": "integer"
+				},
+				"review": {
+					"type": "string"
+				},
+				"origin": {
+					"type": "string"
+				},
+				"counts": {
+					"type": [
+						"object",
+						"null"
+					],
+					"additionalProperties": true
+				},
+				"at": {
+					"type": "string"
+				}
+			},
+			"additionalProperties": true
+		},
+		"annotations": {
+			"readonly": false,
+			"destructive": false,
+			"idempotent": true
+		}
+	},
+	{
+		"name": "approve_item",
+		"title": "Approve a post + language",
+		"description": "The review gate's sign-off for ONE post in ONE language — the right tool for «approve this page»: its draft translations start serving publicly (once the language is live — see site_status). Requires publish rights on that post. It approves the post's own drafts; to approve the drafts of the posts its loops show too (its rows' `loops`), use approve_set with `scope.document`. The answer carries `approved` (rows signed off), `items[]` (the repainted rows) and `refused[]`: what was NOT approved, by identity — `{id, kind: \"string\", lang, reason, message, in}` with `reason` `approve_tier` (a site-wide or shared string beyond your rights: a human with broader rights finishes it in the panel) or `held_source_words`. The numbers `skipped` and `held` count those same two piles: `held` is composed paragraphs that still carry words of the original, approved on their own row after a review, never by this call. A string that was already approved is not a refusal. For many posts, terms or strings at once use approve_set.",
+		"method": "POST",
+		"route": "approve-item",
+		"cap": "approve",
+		"scope": "zl:approve",
+		"input": {
+			"type": "object",
+			"properties": {
+				"post_id": {
+					"type": "integer",
+					"minimum": -9007199254740991,
+					"maximum": 9007199254740991,
+					"description": "the post whose drafts to approve"
+				},
+				"lang": {
+					"type": "string",
+					"description": "target language code"
+				}
+			},
+			"required": [
+				"post_id",
+				"lang"
+			],
+			"additionalProperties": false
+		},
+		"output": {
+			"type": "object",
+			"properties": {
+				"approved": {
+					"type": "integer"
+				},
+				"items": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"additionalProperties": true
+					}
+				},
+				"refused": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"additionalProperties": true
+					}
+				},
+				"skipped": {
+					"type": "integer"
+				},
+				"held": {
+					"type": "integer"
+				},
+				"at": {
+					"type": "string"
+				}
+			},
+			"additionalProperties": true
+		},
+		"annotations": {
+			"readonly": false,
+			"destructive": true,
+			"idempotent": true
+		}
+	},
+	{
+		"name": "translate_set",
+		"title": "Translate a set with the site's AI engine",
+		"description": "SECONDARY tool: ONLY call this when the user explicitly asks to translate with the SITE'S OWN configured AI engine or background queue (which spends the site's API key and monthly budget). By default, read strings with item_strings, translate them directly yourself and call save_translations instead. When using the site's AI engine, you describe the set in `selector`; the SERVER resolves it, splits it and checks your rights per unit, so never list or split the items yourself. (1) Call with `dry_run: true` FIRST and tell the user the number: `strings` (string × language cells that would be paid for), `figures` (how many of them are figures with a unit, «126 Stk.»: sent, and shown as work by no count), `source_chars`, `budget` (`fits` | `exceeds` | `uncapped` against what is left of the month), `mode`, and `complete` (false = the numbers are «at least»). Nothing is written. A `scope.document` also translates the posts its loops show that owe work, each under its own rights, so its estimate counts them: say it before spending. A `scope.type` holds only that type's posts. (2) Call again with the SAME selector and no `dry_run`. Read `mode` from the answer, never assume it — the server decides it. `mode: \"request\"` (a `scope.document` or at most 50 `targets`; under `force`, any set but a whole `scope.type`): translated in this request, a chunk at a time — while `done` is false, call again with the SAME selector (and `force`) and the returned `cursor`; `retry_after` = wait that many seconds, then send the same cursor again. `mode: \"queue\"` (without `force`: any `scope.type`, `scope.site_identity`, or more than 50 targets): this call only ENQUEUES, one job per language in `jobs[]` ({id, lang, reused}; `reused: true` = that very job was already queued by you, nothing is paid twice) — follow each with queue_status, and never call translate_set again to hurry it. `stopped` {reason, message} = the run stops short (`hash_cap`, a per-action ceiling this site set; the budget; the license; the key…) and has no cursor to continue: tell the user. What was NOT done arrives by identity in `refused[]` — `{id, kind, lang, reason, message, in?, text?}`, listing up to 200, with the whole count in `refused_total` where the answer has one — relay it, do not retry it: `not_found`, `forbidden` (you cannot edit that post), `translate_tier` (a string shared beyond your rights), `answer_refused` (the engine answered but lost a mark or a link of the original, so nothing was placed; `text` is the opening of its source, for the user to find it and translate it by hand). A string that is already translated is not a refusal: it is simply not sent again. `force: true` re-translates existing translations (in request mode; over a whole `scope.type` it is queued) and always leaves locked and human-written translations as they are: the dry-run counts them in `spared`. AI output lands as DRAFTS unless the site auto-approves — sign it off with approve_item / approve_set. For translations you produced yourself use save_translations.",
+		"method": "POST",
+		"route": "translate-set",
+		"cap": "ai",
+		"scope": "zl:translate",
+		"input": {
+			"type": "object",
+			"properties": {
+				"selector": {
+					"type": "object",
+					"properties": {
+						"scope": {
+							"description": "the set by where it lives — exactly ONE key. Send `scope` OR `targets`, never both.",
+							"type": "object",
+							"properties": {
+								"type": {
+									"description": "a type list_items takes: page | post | wp_template | wp_block | a public post-type slug | terms | menus | forms | json-loops | strings",
+									"type": "string"
+								},
+								"document": {
+									"description": "one post id: that post, the components it uses, the JSON loops it renders and the posts its query loops show that owe work (its rows' `loops`) — each a unit of its own",
+									"type": "integer",
+									"minimum": 1,
+									"maximum": 9007199254740991
+								},
+								"site_identity": {
+									"description": "the site name and tagline",
+									"type": "boolean",
+									"const": true
+								}
+							},
+							"additionalProperties": false
+						},
+						"targets": {
+							"description": "the set by name: the { id, kind } of items from list_items, or strings by hash. Max 500.",
+							"minItems": 1,
+							"maxItems": 500,
+							"type": "array",
+							"items": {
+								"type": "object",
+								"properties": {
+									"id": {
+										"anyOf": [
+											{
+												"type": "string"
+											},
+											{
+												"type": "integer",
+												"minimum": -9007199254740991,
+												"maximum": 9007199254740991
+											}
+										],
+										"description": "numeric id; a loop's key for `loop`; the 32-hex hash for `string`"
+									},
+									"kind": {
+										"type": "string",
+										"enum": [
+											"post",
+											"component",
+											"term",
+											"menu",
+											"form",
+											"loop",
+											"string"
+										]
+									}
+								},
+								"required": [
+									"id",
+									"kind"
+								],
+								"additionalProperties": false
+							}
+						},
+						"langs": {
+							"minItems": 1,
+							"type": "array",
+							"items": {
+								"type": "string"
+							},
+							"description": "REQUIRED target language codes from site_status. Never empty: empty is an error, never «all»."
+						},
+						"status": {
+							"description": "keep only (item, language) cells in these states; omitted = no filter. `done` = translated, `todo` = the other three.",
+							"type": "array",
+							"items": {
+								"type": "string",
+								"enum": [
+									"translated",
+									"needs_review",
+									"in_progress",
+									"not_translated",
+									"done",
+									"todo",
+									"to_approve"
+								]
+							}
+						},
+						"search": {
+							"description": "only with `scope.type`: the text filter list_items applies to that type",
+							"type": "string"
+						},
+						"kinds": {
+							"description": "only with `scope.type: \"strings\"`: the keys of `kinds` in list_items' answer for that type",
+							"type": "array",
+							"items": {
+								"type": "string"
+							}
+						},
+						"taxonomies": {
+							"description": "only with `scope.type: \"terms\"`: the keys of `taxonomies` in list_items' answer for that type",
+							"type": "array",
+							"items": {
+								"type": "string"
+							}
+						}
+					},
+					"required": [
+						"langs"
+					],
+					"additionalProperties": false,
+					"description": "the set: `scope` or `targets`, plus `langs` and optional filters"
+				},
+				"dry_run": {
+					"description": "true = count and report only, write nothing. Always send it first.",
+					"type": "boolean"
+				},
+				"cursor": {
+					"description": "the `cursor` of the previous answer of this run; send it with the SAME selector",
+					"type": "string"
+				},
+				"force": {
+					"description": "re-translate strings that already have a translation, never the locked or human-written ones; in request mode, except a whole `scope.type`",
+					"type": "boolean"
+				}
+			},
+			"required": [
+				"selector"
+			],
+			"additionalProperties": false
+		},
+		"output": {
+			"type": "object",
+			"properties": {
+				"dry_run": {
+					"type": "boolean"
+				},
+				"mode": {
+					"type": "string"
+				},
+				"strings": {
+					"type": "integer"
+				},
+				"media": {
+					"type": "integer"
+				},
+				"figures": {
+					"type": "integer"
+				},
+				"spared": {
+					"type": "integer"
+				},
+				"source_chars": {
+					"type": "integer"
+				},
+				"budget": {
+					"type": [
+						"string",
+						"object"
+					],
+					"additionalProperties": true
+				},
+				"cap": {
+					"type": [
+						"integer",
+						"null"
+					]
+				},
+				"jobs": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"additionalProperties": true
+					}
+				},
+				"queue": {
+					"type": "object",
+					"additionalProperties": true
+				},
+				"items": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"additionalProperties": true
+					}
+				},
+				"acted": {
+					"type": "integer"
+				},
+				"done": {
+					"type": "boolean"
+				},
+				"remaining": {
+					"type": "integer"
+				},
+				"remaining_complete": {
+					"type": "boolean"
+				},
+				"cursor": {
+					"type": [
+						"string",
+						"null"
+					]
+				},
+				"undo": {
+					"type": [
+						"object",
+						"null"
+					],
+					"additionalProperties": true
+				},
+				"retry_after": {
+					"type": "integer"
+				},
+				"stopped": {
+					"type": "object",
+					"additionalProperties": true
+				},
+				"refused": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"additionalProperties": true
+					}
+				},
+				"refused_total": {
+					"type": "integer"
+				},
+				"complete": {
+					"type": "boolean"
+				}
+			},
+			"additionalProperties": true
+		},
+		"annotations": {
+			"readonly": false,
+			"destructive": false,
+			"idempotent": false
+		}
+	},
+	{
+		"name": "approve_set",
+		"title": "Approve a set",
+		"description": "The review gate's sign-off for a SET — many pages, terms, menus or strings, in one or more languages; approved text serves publicly once its language is live (site_status). For one post in one language approve_item is simpler; `scope.document` also approves the drafts of the posts its loops show, each under its own rights. Describe the set in `selector` (the usual filter is `status: [\"needs_review\"]`); the SERVER resolves it and checks your rights per unit and per string. (1) Call with `dry_run: true` FIRST and tell the user the number: `units`, `cells` (unit × language), `actionable` (draft rows that would become approved — a field's own override counts as its own row), `refused[]` / `refused_total`, `complete` (false = «at least»). Nothing is written — and this surface has no undo tool, so get a yes before step 2. (2) Call with the SAME selector and no `dry_run`. Approving runs a chunk at a time: each answer carries `acted` (rows approved by this chunk), `items[]` (the repainted rows), `refused[]`, `remaining` (cells; `remaining_complete: false` = «at least»), `done` and `cursor`. While `done` is false, call again with the SAME selector and that `cursor`, until `done: true` (then `cursor` is null). Never stop after the first chunk, and never send a cursor with a different selector (400 `zl_selector_cursor_invalid`). It always ends: each unit is visited once per run, even when approving empties the very `needs_review` filter it walks. What was NOT approved arrives by identity in `refused[]` — `{id, kind, lang, reason, message, in?, slot?}`, where `in` is the unit a refused string belongs to and `slot` the field when what was refused is that field's own translation; collect it across chunks and relay it: `forbidden` (no publish rights on that post), `approve_tier` (a site-wide or shared string an editor must approve), `held_source_words` (a composed paragraph that still carries words of the original — reviewed on its own row), `not_found`. Something that was already approved is not a refusal: it is simply not counted.",
+		"method": "POST",
+		"route": "approve-set",
+		"cap": "approve",
+		"scope": "zl:approve",
+		"input": {
+			"type": "object",
+			"properties": {
+				"selector": {
+					"type": "object",
+					"properties": {
+						"scope": {
+							"description": "the set by where it lives — exactly ONE key. Send `scope` OR `targets`, never both.",
+							"type": "object",
+							"properties": {
+								"type": {
+									"description": "a type list_items takes: page | post | wp_template | wp_block | a public post-type slug | terms | menus | forms | json-loops | strings",
+									"type": "string"
+								},
+								"document": {
+									"description": "one post id: that post, the components it uses, the JSON loops it renders and the posts its query loops show that owe work (its rows' `loops`) — each a unit of its own",
+									"type": "integer",
+									"minimum": 1,
+									"maximum": 9007199254740991
+								},
+								"site_identity": {
+									"description": "the site name and tagline",
+									"type": "boolean",
+									"const": true
+								}
+							},
+							"additionalProperties": false
+						},
+						"targets": {
+							"description": "the set by name: the { id, kind } of items from list_items, or strings by hash. Max 500.",
+							"minItems": 1,
+							"maxItems": 500,
+							"type": "array",
+							"items": {
+								"type": "object",
+								"properties": {
+									"id": {
+										"anyOf": [
+											{
+												"type": "string"
+											},
+											{
+												"type": "integer",
+												"minimum": -9007199254740991,
+												"maximum": 9007199254740991
+											}
+										],
+										"description": "numeric id; a loop's key for `loop`; the 32-hex hash for `string`"
+									},
+									"kind": {
+										"type": "string",
+										"enum": [
+											"post",
+											"component",
+											"term",
+											"menu",
+											"form",
+											"loop",
+											"string"
+										]
+									}
+								},
+								"required": [
+									"id",
+									"kind"
+								],
+								"additionalProperties": false
+							}
+						},
+						"langs": {
+							"minItems": 1,
+							"type": "array",
+							"items": {
+								"type": "string"
+							},
+							"description": "REQUIRED target language codes from site_status. Never empty: empty is an error, never «all»."
+						},
+						"status": {
+							"description": "keep only (item, language) cells in these states; omitted = no filter. `done` = translated, `todo` = the other three.",
+							"type": "array",
+							"items": {
+								"type": "string",
+								"enum": [
+									"translated",
+									"needs_review",
+									"in_progress",
+									"not_translated",
+									"done",
+									"todo",
+									"to_approve"
+								]
+							}
+						},
+						"search": {
+							"description": "only with `scope.type`: the text filter list_items applies to that type",
+							"type": "string"
+						},
+						"kinds": {
+							"description": "only with `scope.type: \"strings\"`: the keys of `kinds` in list_items' answer for that type",
+							"type": "array",
+							"items": {
+								"type": "string"
+							}
+						},
+						"taxonomies": {
+							"description": "only with `scope.type: \"terms\"`: the keys of `taxonomies` in list_items' answer for that type",
+							"type": "array",
+							"items": {
+								"type": "string"
+							}
+						}
+					},
+					"required": [
+						"langs"
+					],
+					"additionalProperties": false,
+					"description": "the set: `scope` or `targets`, plus `langs` and optional filters"
+				},
+				"dry_run": {
+					"description": "true = count and report only, write nothing. Always send it first.",
+					"type": "boolean"
+				},
+				"cursor": {
+					"description": "the `cursor` of the previous answer of this run; send it with the SAME selector",
+					"type": "string"
+				}
+			},
+			"required": [
+				"selector"
+			],
+			"additionalProperties": false
+		},
+		"output": {
+			"type": "object",
+			"properties": {
+				"dry_run": {
+					"type": "boolean"
+				},
+				"units": {
+					"type": "integer"
+				},
+				"cells": {
+					"type": "integer"
+				},
+				"actionable": {
+					"type": "integer"
+				},
+				"acted": {
+					"type": "integer"
+				},
+				"items": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"additionalProperties": true
+					}
+				},
+				"done": {
+					"type": "boolean"
+				},
+				"remaining": {
+					"type": "integer"
+				},
+				"remaining_complete": {
+					"type": "boolean"
+				},
+				"cursor": {
+					"type": [
+						"string",
+						"null"
+					]
+				},
+				"refused": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"additionalProperties": true
+					}
+				},
+				"refused_total": {
+					"type": "integer"
+				},
+				"complete": {
+					"type": "boolean"
+				},
+				"undo": {
+					"type": [
+						"object",
+						"null"
+					],
+					"additionalProperties": true
+				}
+			},
+			"additionalProperties": true
+		},
+		"annotations": {
+			"readonly": false,
+			"destructive": true,
+			"idempotent": true
+		}
+	},
+	{
+		"name": "queue_status",
+		"title": "Follow queued translation work",
+		"description": "Follow the jobs translate_set returns when it answers `mode: \"queue\"`. With `id` (a `jobs[].id`): `state` is `queued` (still in the queue; `job`: {id, lang, slice, sent, cap, exhausted}, `sent` = strings sent so far), `finished` (`finished`: {at, sent, capped}; `capped: true` = it stopped at the site's per-action ceiling), or `unknown` — neither in the queue nor among the last 20 finished jobs. `unknown` cannot tell a job that never existed from one that was cleared or one that finished long ago: it is neither success nor failure, so read the result in pending_overview or list_items. Without `id`: `jobs[]` ({id, lang}) lists your live set jobs (all for administrators); foreign jobs return `unknown`. Every answer carries `queue` (the AI queue — a non-empty `stopped`, with its `cause`, means it is paused: tell the user) and `budget` (only `over`, or the full meter for administrators). Queued work runs in the background and the provider's batch mode can take hours: poll at a relaxed pace, never in a tight loop, and never re-send translate_set to hurry it.",
+		"method": "GET",
+		"route": "queue-status",
+		"cap": "translate",
+		"scope": "zl:read",
+		"input": {
+			"type": "object",
+			"properties": {
+				"id": {
+					"description": "a job id from translate_set `jobs[].id`; omit to list the live jobs",
+					"type": "string"
+				}
+			},
+			"additionalProperties": false
+		},
+		"output": {
+			"type": "object",
+			"properties": {
+				"jobs": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"additionalProperties": true
+					}
+				},
+				"state": {
+					"type": "string"
+				},
+				"job": {
+					"type": "object",
+					"additionalProperties": true
+				},
+				"finished": {
+					"type": "object",
+					"additionalProperties": true
+				},
+				"queue": {
+					"type": "object",
+					"additionalProperties": true
+				},
+				"budget": {
+					"type": "object",
+					"additionalProperties": true
+				}
+			},
+			"additionalProperties": true
+		},
+		"annotations": {
+			"readonly": true,
+			"destructive": false,
+			"idempotent": true
+		}
+	},
+	{
+		"name": "get_settings",
+		"title": "Read the writing style and settings",
+		"description": "How this site wants its translations written. Every translator reads the writing style: `ai.context` (the site brief sent with every AI translation), `ai.formality`, each language's `formality` and `tone` in `languages[]` (an empty `formality` inherits `ai.formality`) and the `glossary` (`keep`: terms never translated; `terms`: a preferred translation per language). The answer depends on your role, so read `tier`: `translator` gets only that style; `admin` also gets every other setting an agent may read (languages, URLs, switcher, content, the AI engine without its keys, automation), `writable` (what update_settings accepts, with its limits) and `pinned` (what a wp-config constant or a filter fixes). `can_update` says whether update_settings is open to you. `only` narrows an admin answer to some groups, for example [\"ai\",\"glossary\"]. `sample: true` (admin) adds up to 12 recent texts of the site: read them to learn its voice before you propose a brief or a tone. API keys, endpoints, licence, privacy and agent settings are never returned.",
+		"method": "GET",
+		"route": "settings",
+		"cap": "translate",
+		"scope": "zl:read",
+		"input": {
+			"type": "object",
+			"properties": {
+				"only": {
+					"description": "admin: the groups to return, such as [\"ai\",\"languages\",\"glossary\"]; omit for all",
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
+				"sample": {
+					"description": "admin: add up to 12 recent texts of the site, to read its voice",
+					"type": "boolean"
+				}
+			},
+			"additionalProperties": false
+		},
+		"output": {
+			"type": "object",
+			"properties": {
+				"tier": {
+					"type": "string"
+				},
+				"can_update": {
+					"type": "boolean"
+				},
+				"ai": {
+					"type": "object",
+					"additionalProperties": true
+				},
+				"languages": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"additionalProperties": true
+					}
+				},
+				"glossary": {
+					"type": "object",
+					"additionalProperties": true
+				},
+				"writable": {
+					"type": "object",
+					"additionalProperties": true
+				},
+				"pinned": {
+					"type": "object",
+					"additionalProperties": true
+				},
+				"sample": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				}
+			},
+			"additionalProperties": true
+		},
+		"annotations": {
+			"readonly": true,
+			"destructive": false,
+			"idempotent": true
+		}
+	},
+	{
+		"name": "update_settings",
+		"title": "Adjust the writing style",
+		"description": "Adjust how the site's AI engine and its agents write FUTURE translations: the site brief, the formality, the tone of each language and the glossary. Existing translations stay as they are; to redo them, use translate_set. Administrators only; through Remote MCP the connection also needs the `zl:configure` permission. `patch` is a merge patch in the shape get_settings reads: {\"ai\": {\"context\": \"...\", \"formality\": \"formal\"}, \"languages\": {\"es\": {\"formality\": \"informal\", \"tone\": \"...\"}}, \"glossary\": {\"keep\": {\"Brand\": true}, \"terms\": {\"Read more\": {\"es\": \"Leer más\"}}}}. In the glossary `null` deletes a term, or one language of it (at most 20 deletions per call). Only those five settings are writable: any other path is refused by name (`setting_read_only` says where a person changes it, `setting_forbidden`, `setting_unknown`, `invalid_value`), and one refusal writes nothing. (1) Call with `dry_run: true` FIRST and show the user `changed[]` ({path, from, to}). (2) Call again without `dry_run`. Keep `previous`: sent back as `patch`, it undoes the call.",
+		"method": "POST",
+		"route": "settings",
+		"cap": "configure",
+		"scope": "zl:configure",
+		"input": {
+			"type": "object",
+			"properties": {
+				"patch": {
+					"type": "object",
+					"properties": {
+						"ai": {
+							"type": "object",
+							"properties": {
+								"context": {
+									"description": "the site brief: who the site is for, its voice, what to avoid",
+									"type": "string"
+								},
+								"formality": {
+									"type": "string",
+									"enum": [
+										"",
+										"formal",
+										"informal"
+									]
+								}
+							},
+							"additionalProperties": true
+						},
+						"languages": {
+							"description": "by language code from site_status",
+							"type": "object",
+							"propertyNames": {
+								"type": "string"
+							},
+							"additionalProperties": {
+								"type": "object",
+								"properties": {
+									"formality": {
+										"type": "string",
+										"enum": [
+											"",
+											"formal",
+											"informal"
+										]
+									},
+									"tone": {
+										"type": "string"
+									}
+								},
+								"additionalProperties": true
+							}
+						},
+						"glossary": {
+							"type": "object",
+							"properties": {
+								"keep": {
+									"description": "term => true keeps it as written; null takes it off",
+									"type": "object",
+									"propertyNames": {
+										"type": "string"
+									},
+									"additionalProperties": {
+										"anyOf": [
+											{
+												"type": "boolean"
+											},
+											{
+												"type": "null"
+											}
+										]
+									}
+								},
+								"terms": {
+									"description": "term => {code: preferred translation}; null deletes the term or that language",
+									"type": "object",
+									"propertyNames": {
+										"type": "string"
+									},
+									"additionalProperties": {
+										"anyOf": [
+											{
+												"type": "object",
+												"propertyNames": {
+													"type": "string"
+												},
+												"additionalProperties": {
+													"anyOf": [
+														{
+															"type": "string"
+														},
+														{
+															"type": "null"
+														}
+													]
+												}
+											},
+											{
+												"type": "null"
+											}
+										]
+									}
+								}
+							},
+							"additionalProperties": true
+						}
+					},
+					"additionalProperties": true,
+					"description": "only the settings to change"
+				},
+				"dry_run": {
+					"description": "true = say what would change and write nothing",
+					"type": "boolean"
+				}
+			},
+			"required": [
+				"patch"
+			],
+			"additionalProperties": false
+		},
+		"output": {
+			"type": "object",
+			"properties": {
+				"ok": {
+					"type": "boolean"
+				},
+				"dry_run": {
+					"type": "boolean"
+				},
+				"applied": {
+					"type": "boolean"
+				},
+				"changed": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"additionalProperties": true
+					}
+				},
+				"refused": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"additionalProperties": true
+					}
+				},
+				"previous": {
+					"type": "object",
+					"additionalProperties": true
+				},
+				"settings": {
+					"type": "object",
+					"additionalProperties": true
+				}
+			},
+			"additionalProperties": true
+		},
+		"annotations": {
+			"readonly": false,
+			"destructive": true,
+			"idempotent": true
+		}
+	}
+]
