@@ -6,6 +6,7 @@ Multilingual layer for WordPress. Keep one canonical post per page and serve tra
 - Documentation: [zerolingua.studio/docs](https://zerolingua.studio/docs/)
 - Compatibility matrix: [zerolingua.studio/docs/compatibility](https://zerolingua.studio/docs/compatibility/)
 - Performance and security: [zerolingua.studio/docs/performance-security](https://zerolingua.studio/docs/performance-security/)
+- WPML alternative and benchmark: [zerolingua.studio/wpml-alternative](https://zerolingua.studio/wpml-alternative/)
 - Public roadmap: [zerolingua.studio/roadmap](https://zerolingua.studio/roadmap/)
 - Changelog: [CHANGELOG.md](CHANGELOG.md)
 - Public hooks and developer API: [HOOKS.md](HOOKS.md)
