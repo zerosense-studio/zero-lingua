@@ -25,6 +25,7 @@ use ZeroLingua\Store\TranslationMemory;
 use ZeroLingua\Store\WriteLog;
 use ZeroLingua\Translate\Extractor;
 use ZeroLingua\Translate\InlineHtml;
+use ZeroLingua\Translate\MarkupSetAside;
 use ZeroLingua\Translate\TextCorrections;
 use ZeroLingua\Translate\TranslationWrite;
 
@@ -134,6 +135,9 @@ final class Import {
 				break;
 			}
 		}
+		if ( ! $this->aside->dry && array() !== array_intersect( $wanted, array( 'memory', 'strings', 'options' ) ) ) {
+			$report['not_served'] = $this->aside->notServed( $run );
+		}
 		return $report;
 	}
 
@@ -163,6 +167,11 @@ final class Import {
 		$this->aside->dry = true;
 		$this->run( WriteLog::newRun(), array( 'memory', 'strings', 'options' ) );
 		return $this->aside->unreviewed();
+	}
+
+	/** @return list<string> after unreviewed(): the translations the import would keep as drafts (ImportAside::notServed()) */
+	public function notServed(): array {
+		return $this->aside->notServed( '' );
 	}
 
 	// ------------------------------------------------------------- languages ==
@@ -232,6 +241,15 @@ final class Import {
 			$entry['order']   = count( $out['rows'] );
 			$out['rows'][]    = $entry;
 			$out['added'][]   = $code;
+		}
+		// A list nobody has arranged here (the activation's own rows) takes the order WPML's switcher had.
+		$others = array_column( array_filter( $rows, static fn( array $r ): bool => empty( $r['default'] ) ), 'code' );
+		if ( array() !== $out['added'] && array() === array_diff( $others, $out['live'] ) ) {
+			$at = array_flip( array_map( static fn( array $l ): string => Registry::sanitizeCode( is_scalar( $l['code'] ?? null ) ? (string) $l['code'] : '' ), $wpml ) );
+			usort( $out['rows'], static fn( array $a, array $b ): int => array( empty( $a['default'] ), $at[ $a['code'] ] ?? 99 ) <=> array( empty( $b['default'] ), $at[ $b['code'] ] ?? 99 ) );
+			foreach ( array_keys( $out['rows'] ) as $i ) {
+				$out['rows'][ $i ]['order'] = $i;
+			}
 		}
 		return $out;
 	}
@@ -314,11 +332,18 @@ final class Import {
 		$texts   = array_values( array_unique( array_map( static fn( string $t ): string => self::sourceEncoding( $source, $t ), $texts ) ) );
 		$texts   = array_merge( array_diff( $texts, array( $source ) ), array_intersect( $texts, array( $source ) ) ); // L25547: the source's own text last
 		$primary = (string) ( $texts[0] ?? '' );
+		$served  = MarkupSetAside::serves( $source, $primary ) ? $primary : PlanContentTexts::servable( $source, $primary ); // L28258
+		$changed = $served !== $primary;
+		if ( $changed && 1 !== preg_match( '#<a\s#i', $primary ) ) {
+			unset( $texts[0] ); // only its dress is gone: nothing to set aside
+		}
+		$primary = $served;
 		// Marks lost or a long verbatim span of the source kept: served unreviewed (`auto`), never dropped.
 		$verdict       = TranslationWrite::verdicts( $source, $primary );
 		$lost_mark     = ! $verdict['structure_survives'];
 		$long_original = ! $lost_mark && ! $same_lang && $primary !== $source && LongOriginal::has( $source, $primary );
-		$review        = ( $lost_mark || $long_original ) ? TranslationMemory::REVIEW_AUTO : TranslationMemory::REVIEW_APPROVED;
+		$review        = ( $lost_mark || $long_original || $changed ) ? TranslationMemory::REVIEW_AUTO : TranslationMemory::REVIEW_APPROVED;
+		$review        = MarkupSetAside::serves( $source, $primary ) ? $review : TranslationMemory::REVIEW_DRAFT; // L28258: never called live
 		$model         = $long_original ? \ZeroLingua\Store\ImportedUnreviewed::LONG_ORIGINAL : self::MODEL;
 		unset( $verdict['structure_survives'] );
 		$others        = static fn( string $keep ): array => array_values( array_filter( $texts, static fn( string $t ): bool => $t !== $keep ) );
@@ -394,21 +419,27 @@ final class Import {
 			$src_lang = '' !== $src_lang ? $src_lang : $default;
 			foreach ( $langs as $lang => $variants ) {
 				$existing = $this->aside->row( (string) $hash, (string) $lang );
-				// A text the shape paired goes before one paired by length (Align::byLength()): it is the one written.
+				// The first is the one written: a person's translation before the source left as it was, one the
+				// shape paired before one paired by length (Align::byLength()), then the one on most pages.
 				$texts = array_map( 'strval', array_keys( $variants ) );
-				usort( $texts, fn( string $a, string $b ): int => $this->plan->byLength( (string) $hash, (string) $lang, $a ) <=> $this->plan->byLength( (string) $hash, (string) $lang, $b ) );
-				$decision = $this->aside->decideAfter( $run, 'memory', (string) $hash, (string) $lang, $source, $existing, $texts, LongOriginal::sameLanguage( $src_lang, (string) $lang ) );
+				// (each page keeps its own, so first the one a place with none needs: Plan::placeless()).
+				$bare  = $this->plan->placeless( (string) $hash, (string) $lang );
+				$rank  = fn( string $t ): array => array( $t === $source, $this->plan->byLength( (string) $hash, (string) $lang, $t ), ! in_array( $t, $bare, true ), -count( array_unique( $variants[ $t ] ) ) );
+				usort( $texts, static fn( string $a, string $b ): int => $rank( $a ) <=> $rank( $b ) );
+				$decision = $this->plan->wholeCaption( (string) $hash, (string) $lang ) && ( null === $existing || $existing['text'] === $source )
+					? array( 'aside' => array_values( array_diff( $texts, array( $source ) ) ) ) + self::decide( $source, $existing, array( $source ), true )
+					: $this->aside->decideAfter( $run, 'memory', (string) $hash, (string) $lang, $source, $existing, $texts, LongOriginal::sameLanguage( $src_lang, (string) $lang ) );
 				++$counts[ $decision['outcome'] ];
 				if ( null !== $decision['write'] ) {
 					// Paired by length: served unreviewed, under its own mark — the written text's (the first).
 					$length = $this->plan->byLength( (string) $hash, (string) $lang, $texts[0] );
-					$review = $length ? TranslationMemory::REVIEW_AUTO : $decision['review'];
+					$review = $length && TranslationMemory::REVIEW_DRAFT !== $decision['review'] ? TranslationMemory::REVIEW_AUTO : $decision['review'];
 					$model  = $length ? \ZeroLingua\Store\ImportedUnreviewed::BY_LENGTH : $decision['model'];
 					$after  = array( 'text' => $decision['write'], 'origin' => TranslationMemory::ORIGIN_IMPORT, 'review' => $review, 'locked' => false, 'ai_model' => $model );
 					if ( ! $this->aside->put( $run, 'memory', (string) $hash, (string) $lang, $existing, $after ) ) {
 						return $counts + array( 'error' => 'The write log refused an entry; the memory step stopped before that write.' );
 					}
-					if ( $length ) {
+					if ( $length && TranslationMemory::REVIEW_DRAFT !== $review ) {
 						++$counts['by_length'];
 					} elseif ( TranslationMemory::REVIEW_AUTO === $review ) {
 						++$counts[ \ZeroLingua\Store\ImportedUnreviewed::LONG_ORIGINAL === $model ? 'long_original' : 'unreviewed' ];
@@ -421,8 +452,15 @@ final class Import {
 		foreach ( $this->aside->waiting() as $hash ) { // a copy's own text, as above
 			$this->aside->source( (string) $hash, (string) $sources[ $hash ], false );
 		}
-		$counts['set_aside'] = $this->aside->storeAside( $run, 'memory', $entries ) + $this->aside->asideSame( $run, 'memory', $counts );
 		$this->aside->writeSlots( $run, 'memory', $counts, $default );
+		foreach ( $this->plan->fileTitles() as [ $hash, $lang, $text ] ) {
+			$kept = (string) ( $this->aside->row( $hash, $lang )['text'] ?? $sources[ $hash ] ?? '' );
+			if ( $kept !== $text ) {
+				$entries[] = array( $hash, $lang, $text, $kept );
+			}
+		}
+		$entries             = array_values( array_filter( $entries, fn( array $e ): bool => ! $this->aside->placed( $e[0], $e[1], $e[2] ) ) );
+		$counts['set_aside'] = $this->aside->storeAside( $run, 'memory', $entries ) + $this->aside->asideSame( $run, 'memory', $counts );
 		$counts['fields_per_language'] = $this->aside->dry ? array() : $this->perLanguage( $run );
 		if ( is_string( $counts['fields_per_language'] ) ) {
 			return $counts + array( 'error' => $counts['fields_per_language'] );
@@ -498,19 +536,25 @@ final class Import {
 	/** @return array<string,int> */
 	private function slugs( string $run ): array {
 		$counts = array( 'posts' => 0, 'terms' => 0, 'owner_kept' => 0 );
-		foreach ( $this->plan->postSlugs() as $post_id => $by_lang ) {
-			$changed = $this->mergeOverrides( $run, 'post', (int) $post_id, RoutesCollector::OVERRIDES_META, $by_lang, $counts );
-			if ( $changed ) {
-				++$counts['posts'];
-				( $this->rebuild_post )( (int) $post_id );
-			}
-		}
+		// Terms first: a permalink that names a taxonomy (`/show/%type-of-show%/`) carries their slugs.
+		$carry = array();
 		foreach ( $this->plan->termSlugs() as $term_id => $by_lang ) {
 			$changed = $this->mergeOverrides( $run, 'term', (int) $term_id, TermRoutesCollector::OVERRIDES_META, $by_lang, $counts );
 			if ( $changed ) {
 				++$counts['terms'];
 				( $this->rebuild_term )( (int) $term_id );
+				$carry += array_flip( ImportRows::postsCarrying( (int) $term_id ) );
 			}
+		}
+		foreach ( $this->plan->postSlugs() as $post_id => $by_lang ) {
+			$changed = $this->mergeOverrides( $run, 'post', (int) $post_id, RoutesCollector::OVERRIDES_META, $by_lang, $counts );
+			if ( $changed ) {
+				++$counts['posts'];
+				$carry[ (int) $post_id ] = true;
+			}
+		}
+		foreach ( array_keys( $carry ) as $post_id ) {
+			( $this->rebuild_post )( $post_id );
 		}
 		return $counts;
 	}
@@ -934,7 +978,7 @@ final class Import {
 
 	/** @return array<string,mixed> */
 	private function presence( string $run ): array {
-		$counts   = array( 'only_in' => 0, 'written_in' => 0, 'owner_kept' => 0, 'every_language' => 0 );
+		$counts   = array( 'only_in' => 0, 'terms_only_in' => 0, 'written_in' => 0, 'owner_kept' => 0, 'every_language' => 0 );
 		$enabled  = array_map( static fn( array $l ): string => is_scalar( $l['code'] ?? null ) ? (string) $l['code'] : '', $this->registry->enabled() );
 		$def_code = $this->registry->default()['code'] ?? '';
 		$default  = is_scalar( $def_code ) ? (string) $def_code : '';
@@ -953,6 +997,19 @@ final class Import {
 				$counts[ $this->presenceMeta( $run, $post_id, ContentLanguages::WRITTEN_META, $written ) ? 'written_in' : 'owner_kept' ] += 1;
 			}
 		}
+		foreach ( $this->plan->termPresence() as $term_id => $langs ) {
+			$set = array_values( array_intersect( $enabled, $langs ) );
+			if ( array() !== $set && array() !== array_diff( $enabled, $set ) ) {
+				$counts[ $this->presenceMeta( $run, (int) $term_id, ContentLanguages::LANGS_META, $set, 'term' ) ? 'terms_only_in' : 'owner_kept' ] += 1;
+			}
+		}
+		$had  = \ZeroLingua\Core\SiteOptions::originalOnly();
+		$kept = array_values( array_unique( array_merge( $had, $this->plan->originalOnly() ) ) );
+		if ( $kept !== $had ) {
+			$this->logged( $run, 'presence', 'option', \ZeroLingua\Core\Persisted::SITE_OPTIONS, array( 'original_only' => $had ), $kept );
+			\ZeroLingua\Core\SiteOptions::save( array( 'original_only' => $kept ) );
+		}
+		$counts['original_only'] = count( $kept ) - count( $had );
 		return $counts;
 	}
 
@@ -961,13 +1018,13 @@ final class Import {
 	 *
 	 * @param list<string>|string $value
 	 */
-	private function presenceMeta( string $run, int $post_id, string $key, $value ): bool {
-		$before = get_post_meta( $post_id, $key, true );
+	private function presenceMeta( string $run, int $id, string $key, $value, string $type = 'post' ): bool {
+		$before = get_metadata( $type, $id, $key, true );
 		if ( '' !== $before && array() !== $before ) {
 			return false;
 		}
-		$this->logged( $run, 'presence', 'postmeta', $post_id . '|' . $key, null, $value );
-		update_post_meta( $post_id, $key, $value );
+		$this->logged( $run, 'presence', $type . 'meta', $id . '|' . $key, null, $value );
+		update_metadata( $type, $id, $key, $value );
 		return true;
 	}
 
@@ -1108,7 +1165,7 @@ final class Import {
 					if ( ! isset( $sources[ $hash ], $wrote[ $ref ] ) || $wrote[ $ref ] !== $row['text'] || TranslationMemory::ORIGIN_IMPORT !== $row['origin'] || TranslationMemory::REVIEW_DRAFT !== $row['review'] ) {
 						continue; // not a draft this import wrote, or no longer as it wrote it
 					}
-					if ( $row['locked'] || InlineHtml::structureSurvives( $sources[ $hash ], $row['text'] ) ) {
+					if ( $row['locked'] || InlineHtml::structureSurvives( $sources[ $hash ], $row['text'] ) || ! MarkupSetAside::serves( $sources[ $hash ], $row['text'] ) ) {
 						continue;
 					}
 					$before = array( 'text' => $row['text'], 'origin' => TranslationMemory::ORIGIN_IMPORT, 'review' => TranslationMemory::REVIEW_DRAFT, 'locked' => false, 'ai_model' => null );

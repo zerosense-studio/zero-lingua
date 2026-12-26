@@ -20,6 +20,11 @@ final class RequestText {
 		return self::text( $request->get_param( $key ) );
 	}
 
+	/** A slot's name as it is stored: whoever asks the permission reads the name the write will use, never the raw one. */
+	public static function slot( mixed $value ): string {
+		return sanitize_text_field( self::text( $value ) );
+	}
+
 	/**
 	 * A REST request param that is a LIST, as the text members of it: a member that is
 	 * itself an array (`hashes[0][]=x` passes an untyped-items `array` arg) is dropped.

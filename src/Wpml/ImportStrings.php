@@ -209,8 +209,8 @@ final class ImportStrings {
 			}
 			++$counts['memory'][ $decision['outcome'] ];
 		}
-		$counts['memory']['set_aside'] = $this->aside->storeAside( $run, 'strings', $entries ) + $this->aside->asideSame( $run, 'strings', $counts['memory'] );
 		$this->aside->writeSlots( $run, 'strings', $counts['memory'], $default );
+		$counts['memory']['set_aside'] = $this->aside->storeAside( $run, 'strings', $entries ) + $this->aside->asideSame( $run, 'strings', $counts['memory'] );
 		foreach ( $this->aside->dry ? array() : array_unique( array_filter( $written ) ) as $code ) {
 			$counts['memory']['written_in'] = ( $counts['memory']['written_in'] ?? 0 ) + $this->tm->sources()->setWrittenIn( array_keys( $written, $code, true ), $code );
 		}
@@ -364,7 +364,7 @@ final class ImportStrings {
 			}
 			[ $skeleton ] = $hasher->skeleton( trim( (string) $served ) );
 			$existing     = $this->aside->row( $hash, $lang );
-			$decision     = Import::decide( $source, $existing, array( (string) $skeleton ), false, LongOriginal::sameLanguage( $default, $lang ), null !== $existing && $this->aside->mine( $run, $hash . '|' . $lang ) );
+			$decision     = Import::decide( $source, $existing, array( (string) $skeleton ), false, LongOriginal::sameLanguage( $default, $lang ), $this->aside->mine( $run, $hash . '|' . $lang, $existing ) );
 			if ( null === $decision['write'] ) {
 				continue;
 			}
@@ -519,8 +519,8 @@ final class ImportStrings {
 				$this->aside->wait( $pair['hash'], $pair['lang'], $pair['source'] );
 			}
 		}
-		$counts['memory']['set_aside'] = $this->aside->storeAside( $run, 'options', $entries ) + $this->aside->asideSame( $run, 'options', $counts['memory'] );
 		$this->aside->writeSlots( $run, 'options', $counts['memory'], $default );
+		$counts['memory']['set_aside'] = $this->aside->storeAside( $run, 'options', $entries ) + $this->aside->asideSame( $run, 'options', $counts['memory'] );
 		if ( $this->aside->dry ) {
 			return $counts; // the rest writes the option paths
 		}

@@ -78,16 +78,20 @@ final class Brief {
 			'langs'    => $langs,
 			'content'  => array_filter( $content ),
 			'menus'    => (int) ( $groups['tax_nav_menu'] ?? 0 ),
+			'original' => array_values( array_intersect_key( array_column( \ZeroLingua\Core\SiteOptions::originalOnlyChoices(), 'label', 'key' ), array_flip( array_map( array( self::class, 'str' ), self::arr( $report['original_only'] ?? null ) ) ) ) ),
 			'media'    => (int) ( $groups['post_attachment'] ?? 0 ),
 			'texts'    => self::num( $conflicts['memory_rows'] ?? 0 ),
 			'strings'  => array_sum( array_column( $strings, 'translations' ) ),
 			'approve'  => $approve,
 			'twice'    => self::num( $conflicts['conflicting_rows'] ?? 0 ),
+			'own'      => self::num( $conflicts['own_rows'] ?? 0 ),
+			'waits'    => array_values( array_map( array( self::class, 'str' ), self::arr( $report['not_served'] ?? null ) ) ),
 			'hand'     => self::byHand( $report ),
 			'urls'     => ! empty( $urls_rep['wpml_loaded'] ) ? ( $urls_rep['summary'] ?? null ) : null,
 			'moved'    => $moved,
 			'products' => self::num( $prod_rep['copies'] ?? 0 ) + count( self::arr( $report['products'] ?? null ) ), // …and the ones WPML lost track of (ProductMerge)
 			'unpaired' => array_sum( array_column( $content_rep, 'unpaired_source' ) ),
+			'pages'    => array_values( array_map( array( self::class, 'str' ), self::arr( $report['to_translate'] ?? null ) ) ),
 			'options'  => $options_cnt,
 			'plan'     => Commands::summary( $report ),
 		);
@@ -232,8 +236,9 @@ final class Brief {
 		$content[] = sprintf( _n( '%s menu', '%s menus', $menus_cnt, 'zero-lingua' ), $n( $menus_cnt ) );
 		/* translators: %s: how many images and files */
 		$content[] = sprintf( _n( '%s image or file', '%s images and files', $media_cnt, 'zero-lingua' ), $n( $media_cnt ) );
+		$kept    = array_map( array( self::class, 'str' ), self::arr( $b['original'] ?? null ) );
 		/* translators: 1: how many translations of the site's content, 2: how many texts of the theme and plugins */
-		$out     = self::section( __( 'What comes across', 'zero-lingua' ), array( __( 'Languages', 'zero-lingua' ) => implode( '<br>', $langs ), __( 'Content', 'zero-lingua' ) => esc_html( implode( ' · ', $content ) ) . ' <small>' . esc_html__( '(including drafts)', 'zero-lingua' ) . '</small>', __( 'Texts', 'zero-lingua' ) => esc_html( sprintf( __( '%1$s translations of your content · %2$s theme and plugin texts', 'zero-lingua' ), $n( $texts_cnt ), $n( $strings_cnt ) ) ) ) );
+		$out     = self::section( __( 'What comes across', 'zero-lingua' ), array( __( 'Languages', 'zero-lingua' ) => implode( '<br>', $langs ), __( 'Content', 'zero-lingua' ) => esc_html( implode( ' · ', $content ) ) . ' <small>' . esc_html__( '(including drafts)', 'zero-lingua' ) . '</small>', __( 'Texts', 'zero-lingua' ) => esc_html( sprintf( __( '%1$s translations of your content · %2$s theme and plugin texts', 'zero-lingua' ), $n( $texts_cnt ), $n( $strings_cnt ) ) ) ) + ( array() === $kept ? array() : array( __( 'Kept in the original', 'zero-lingua' ) => esc_html( implode( ' · ', $kept ) ) . ' <small>' . esc_html__( '(WPML did not translate them; change it in Settings → content)', 'zero-lingua' ) . '</small>' ) ) );
 		$approve = array();
 		foreach ( self::arr( $b['approve'] ?? null ) as $code => $counts ) {
 			if ( is_array( $counts ) ) {
@@ -264,10 +269,20 @@ final class Brief {
 			/* translators: %s: how many imported texts visitors will read before anyone approves them */
 			$rows[ sprintf( _n( '%s text → to approve · live', '%s texts → to approve · live', $lost + $len + $orig, 'zero-lingua' ), $n( $lost + $len + $orig ) ) ] = esc_html( $by . ' — ' . __( 'visitors read them; approve them after step 3', 'zero-lingua' ) . ' (' . $why . ')' );
 		}
+		$waits = array_values( array_map( array( self::class, 'str' ), self::arr( $b['waits'] ?? null ) ) );
+		if ( array() !== $waits ) {
+			/* translators: %s: how many imported translations wait as drafts */
+			$rows[ sprintf( _n( '%s translation → draft', '%s translations → drafts', count( $waits ), 'zero-lingua' ), $n( count( $waits ) ) ) ] = esc_html__( 'its links or emphasis are not the original\'s: the page shows the original until you adjust it and save', 'zero-lingua' ) . self::fold( __( 'which', 'zero-lingua' ), $waits );
+		}
 		$twice = self::num( $b['twice'] ?? 0 );
 		if ( $twice > 0 ) {
 			/* translators: %s: how many texts of the site's content WPML had two translations of */
 			$rows[ sprintf( _n( '%s text of your content', '%s texts of your content', $twice, 'zero-lingua' ), $n( $twice ) ) ] = esc_html__( 'WPML had two translations; one comes in, the other waits next to it', 'zero-lingua' );
+		}
+		$own = self::num( $b['own'] ?? 0 );
+		if ( $own > 0 ) {
+			/* translators: %s: how many texts of the site's content WPML translated differently from page to page */
+			$rows[ sprintf( _n( '%s text with words of its own', '%s texts with words of their own', $own, 'zero-lingua' ), $n( $own ) ) ] = esc_html__( 'WPML translated it differently from page to page; each page keeps its own', 'zero-lingua' );
 		}
 		$out       .= array() === $rows ? '' : self::section( __( 'What you check after the switch', 'zero-lingua' ), $rows );
 		$hand       = self::arr( $b['hand'] ?? null );
@@ -308,7 +323,7 @@ final class Brief {
 		$unpaired = self::num( $b['unpaired'] ?? 0 );
 		if ( $unpaired > 0 ) {
 			/* translators: %s: how many texts WPML's translations left out */
-			$not[] = esc_html( sprintf( _n( '%s text WPML\'s translations left out → to translate', '%s texts WPML\'s translations left out → to translate', $unpaired, 'zero-lingua' ), $n( $unpaired ) ) );
+			$not[] = esc_html( sprintf( _n( '%s text WPML\'s translations left out → to translate', '%s texts WPML\'s translations left out → to translate', $unpaired, 'zero-lingua' ), $n( $unpaired ) ) ) . self::fold( __( 'which', 'zero-lingua' ), array_values( array_map( array( self::class, 'str' ), self::arr( $b['pages'] ?? null ) ) ) );
 		}
 		$options = self::num( $b['options'] ?? 0 );
 		if ( $options > 0 ) {

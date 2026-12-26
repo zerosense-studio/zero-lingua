@@ -13,6 +13,8 @@ namespace ZeroLingua\Lang;
 use ZeroLingua\Core\Hooks;
 use ZeroLingua\Detect\AutoMode;
 use ZeroLingua\Seo\Sitemap;
+use ZeroLingua\Store\MemoryState;
+use ZeroLingua\Seo\OriginalOnly;
 use ZeroLingua\Store\PostAbsent;
 
 final class ContentLanguages {
@@ -29,6 +31,7 @@ final class ContentLanguages {
 	/** The selector's refusal words (Selector\Refusal::REASONS) for a cell this object does not owe. */
 	public const NOT_IN_LANGUAGE = 'not_in_language';
 	public const WRITTEN_IN      = 'written_in';
+	public const ORIGINAL_ONLY   = 'original_only';
 
 	/** Whether this request already owes the announcement at `shutdown` (changed()). */
 	private bool $announce_armed = false;
@@ -113,8 +116,11 @@ final class ContentLanguages {
 		return null === $set ? $codes : array_values( array_intersect( $codes, $set ) );
 	}
 
-	/** WHY THIS OBJECT OWES NOTHING IN THIS LANGUAGE — `not_in_language`, `written_in`, or null when it owes the usual. */
+	/** WHY THIS OBJECT OWES NOTHING IN THIS LANGUAGE — `original_only`, `not_in_language`, `written_in`, or null when it owes the usual. */
 	public function refusal( string $kind, int $id, string $lang ): ?string {
+		if ( OriginalOnly::covers( $kind, $id ) ) {
+			return self::ORIGINAL_ONLY;
+		}
 		$flags = PostAbsent::flags();
 		if ( $id <= 0 || '' === $lang || 0 === ( $flags & ( PostAbsent::ROWS | PostAbsent::WRITTEN ) ) ) {
 			return null;
@@ -320,6 +326,9 @@ final class ContentLanguages {
 		$reds    = 0;
 		foreach ( array( PostAbsent::POST => array( $wpdb->postmeta, 'post_id' ), PostAbsent::TERM => array( $wpdb->termmeta, 'term_id' ) ) as $kind => [ $table, $column ] ) {
 			$found = (array) $wpdb->get_results( $wpdb->prepare( "SELECT {$column} AS id, meta_value FROM {$table} WHERE meta_key = %s", self::LANGS_META ), ARRAY_A ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.SlowDBQuery.slow_db_query_meta_key
+			if ( MemoryState::readFailed() ) {
+				return; // unread is not «nothing is restricted»: what stands keeps standing
+			}
 			$rmap  = array();
 			if ( $has_red ) {
 				foreach ( (array) $wpdb->get_results( $wpdb->prepare( "SELECT {$column} AS id, meta_value FROM {$table} WHERE meta_key = %s", self::REDIRECTS_META ), ARRAY_A ) as $rrow ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.SlowDBQuery.slow_db_query_meta_key
@@ -328,6 +337,9 @@ final class ContentLanguages {
 						$rmap[ (int) $rrow['id'] ] = $parsed;
 						++$reds;
 					}
+				}
+				if ( MemoryState::readFailed() ) {
+					return;
 				}
 			}
 			foreach ( $found as $row ) {

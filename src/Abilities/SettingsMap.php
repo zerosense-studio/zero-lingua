@@ -80,7 +80,7 @@ final class SettingsMap {
 	);
 
 	/** Panel chrome derived from other settings or from the site: never a setting of its own. */
-	public const UI_DERIVED = array( 'catalog', 'counts', 'languages.*.regions', 'ai.choices', 'wooMultiCurrency', 'switcherCanCode', 'switcherPreviewUrl', 'content.neverFieldChoices', 'content.langFieldChoices', 'content.optionTextChoices', 'content.exclusionsDefault', 'content.coreBlocksAuto' );
+	public const UI_DERIVED = array( 'catalog', 'counts', 'languages.*.regions', 'ai.choices', 'wooMultiCurrency', 'switcherCanCode', 'switcherPreviewUrl', 'content.neverFieldChoices', 'content.originalOnlyChoices', 'content.langFieldChoices', 'content.optionTextChoices', 'content.exclusionsDefault', 'content.coreBlocksAuto' );
 
 	/** SiteOptions::DEFAULTS key => the MAP path that shows it (tests/drift-check.php holds them complete). */
 	public const OPTIONS = array(
@@ -96,10 +96,13 @@ final class SettingsMap {
 		'seam_exclusions'   => 'content.exclusions',
 		'reviewer_types'    => 'reviewers.types',
 		'never_fields'      => 'content.neverFields',
+		'original_only'     => 'content.originalOnly',
 		'option_texts'      => 'option_texts',
 		'lang_meta'         => 'content.langFields',
 		'lang_meta_types'   => 'content.langFields',
 		'foreign_default'   => 'content.foreignDefault',
+		'live_answers'      => 'content.liveAnswers',
+		'live_texts'        => 'content.liveTexts',
 		'switcher'          => 'switcher',
 	);
 

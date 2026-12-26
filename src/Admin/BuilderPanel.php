@@ -31,7 +31,7 @@ final class BuilderPanel {
 	private const ETCH_MAGIC = 'magic';
 	private const FONTS_URL  = 'https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Hanken+Grotesk:wght@400;500&display=swap';
 	// Host-chrome styles for #wpadminbar #wp-admin-bar-zero-lingua (mirrors assets/panel-mount.css while deferred).
-	private const CHIP_CSS   = '#wpadminbar #wp-admin-bar-zero-lingua>.ab-item{display:flex;align-items:center;gap:6px}#wpadminbar #wp-admin-bar-zero-lingua .zl-bar__seal{display:inline-flex;align-items:center;line-height:1}#wpadminbar #wp-admin-bar-zero-lingua .zl-bar__seal svg{display:block;width:18px;height:18px}#wpadminbar #wp-admin-bar-zero-lingua .zl-bar__text{letter-spacing:.02em}#wpadminbar #wp-admin-bar-zero-lingua.zl-bar--pending>.ab-item .zl-bar__text{color:#e8b482}#wpadminbar #wp-admin-bar-zero-lingua.zl-bar--pending:hover>.ab-item .zl-bar__text{color:#f0c89e}#wpadminbar #wp-admin-bar-zero-lingua-langs-head .ab-item{font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:#8c8f94;pointer-events:none}#wpadminbar #wp-admin-bar-zero-lingua-langs .zl-bar__here .ab-item{color:#f0f0f1;font-weight:600;pointer-events:none}';
+	private const CHIP_CSS   = '#wpadminbar #wp-admin-bar-zero-lingua>.ab-item{display:flex;align-items:center;gap:6px}#wpadminbar #wp-admin-bar-zero-lingua .zl-bar__seal{display:inline-flex;align-items:center;line-height:1}#wpadminbar #wp-admin-bar-zero-lingua .zl-bar__seal svg{display:block;width:18px;height:18px}#wpadminbar #wp-admin-bar-zero-lingua .zl-bar__text{letter-spacing:.02em}#wpadminbar #wp-admin-bar-zero-lingua.zl-bar--pending>.ab-item .zl-bar__text{color:#e8b482}#wpadminbar #wp-admin-bar-zero-lingua.zl-bar--pending:hover>.ab-item .zl-bar__text{color:#f0c89e}#wpadminbar #wp-admin-bar-zero-lingua-langs-head .ab-item{font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:#8c8f94;pointer-events:none}#wpadminbar #wp-admin-bar-zero-lingua-langs .zl-bar__here .ab-item{color:#f0f0f1;font-weight:600;pointer-events:none}#wpadminbar{@media (max-width: 782px){li#wp-admin-bar-zero-lingua{display:block;position:static}#wp-admin-bar-zero-lingua>.ab-sub-wrapper{inset-inline:0}#wp-admin-bar-zero-lingua>.ab-item{inline-size:52px;padding:0;justify-content:center}#wp-admin-bar-zero-lingua .zl-bar__seal svg{width:26px;height:26px}#wp-admin-bar-zero-lingua .zl-bar__text{position:absolute;clip-path:inset(50%)}}}';
 
 	private static ?self $shell_owner = null;
 
@@ -77,7 +77,11 @@ final class BuilderPanel {
 		return $bar && ! $overlay && ! $reviewer_auto && '' === $deep_item && '' === $deep_settings && '' === $deep_scope && ! $force_open;
 	}
 
-	public function standaloneTemplate( string $template ): string {
+	/**
+	 * @param mixed $template the path, or what another plugin's callback made of it
+	 * @return mixed
+	 */
+	public function standaloneTemplate( $template ) {
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only console door check.
 		if ( is_admin() || ! self::shouldUseShell( isset( $_GET['zero-lingua'] ), self::ETCH_MAGIC === RequestText::query( 'etch' ), isset( $_GET['elementor-preview'] ), is_singular(), is_front_page() ) || ! Authz::translator() ) {
 			return $template;
@@ -218,7 +222,7 @@ final class BuilderPanel {
 		$in_builder = self::ETCH_MAGIC === RequestText::query( 'etch' );
 		$in_bricks  = ! is_admin() && function_exists( 'bricks_is_builder_main' ) && bricks_is_builder_main();
 		$overlay    = OverlayRequest::isOverlay();
-		$bar        = ! $standalone && ! $in_builder && ! is_admin() && ( Authz::barEnabled() || $overlay );
+		$bar        = ! $standalone && ! $in_builder && ! is_admin() && Authz::barEnabled();
 		if ( ! $standalone && ! $in_builder && ! $bar && ! $in_bricks ) {
 			return;
 		}
@@ -304,6 +308,7 @@ final class BuilderPanel {
 				$boot = array(
 					'restBase'    => esc_url_raw( rest_url( 'zero-lingua/v1/' ) ),
 					'nonce'       => wp_create_nonce( 'wp_rest' ),
+					'nonceUrl'    => admin_url( 'admin-ajax.php?action=rest-nonce', 'relative' ),
 					'postId'      => $post_id,
 					'onSource'    => $on_source,
 					'openItem'    => $open_item,
@@ -335,7 +340,9 @@ final class BuilderPanel {
 					. 'if(c.openItem)q.set("open_item",c.openItem);if(c.openName)q.set("open_name",c.openName);'
 					. 'if(c.pageItems.length){q.set("page_items",c.pageItems.join(","));if(c.pageTitle)q.set("page_title",c.pageTitle);if(c.pageType)q.set("page_type",c.pageType);}'
 					. 'if(c.feTemplates.length)q.set("fe_templates",c.feTemplates.join(","));'
-					. 'var bt=fetch(c.restBase+"panel-boot?"+q.toString(),{credentials:"same-origin",headers:{"X-WP-Nonce":c.nonce}}).then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json();});'
+					. 'var ask=function(){return fetch(c.restBase+"panel-boot?"+q.toString(),{credentials:"same-origin",headers:{"X-WP-Nonce":c.nonce}});};'
+					// A page left open outlives its nonce: rest.ts::restFetch() does the same once the panel is here.
+					. 'var bt=ask().then(function(r){return 403!==r.status?r:fetch(c.nonceUrl,{credentials:"same-origin"}).then(function(n){return n.text();}).then(function(t){t=t.trim();if(!/^[a-f0-9]{10}$/.test(t))return r;c.nonce=t;return ask();});}).then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json();});'
 					. 'return p=Promise.all([st,dp,bt]).then(function(res){var b=res[2];'
 					. 'if(b.i18n&&w.wp&&w.wp.i18n){var ld=b.i18n.locale_data["zero-lingua"]||b.i18n.locale_data.messages;if(ld){ld[""]=ld[""]||{};ld[""].domain="zero-lingua";w.wp.i18n.setLocaleData(ld,"zero-lingua");}}'
 					. 'w.ZL_PANEL=b.panel;return js(c.panel);}).then(function(){done=true;}).catch(function(e){p=null;throw e;});}'
@@ -483,6 +490,7 @@ final class BuilderPanel {
 		return array(
 			'restBase'         => esc_url_raw( rest_url( 'zero-lingua/v1/' ) ),
 			'nonce'            => wp_create_nonce( 'wp_rest' ),
+			'nonceUrl'         => admin_url( 'admin-ajax.php?action=rest-nonce', 'relative' ),
 			'partUrl'          => ZERO_LINGUA_URL . 'assets/panel.{part}.js?ver=' . rawurlencode( $this->assetVer( 'assets/panel.js' ) ),
 			'partCss'          => array(
 				'bar'      => ZERO_LINGUA_URL . 'assets/panel.bar.css?ver=' . rawurlencode( $this->assetVer( 'assets/panel.bar.css' ) ),

@@ -33,6 +33,15 @@ final class SwitcherQuery {
 	}
 
 	/**
+	 * What a link to this same page in another language carries: on a search, what is searched first of all.
+	 *
+	 * @return list<string>
+	 */
+	public static function kept(): array {
+		return is_search() ? array_values( array_unique( array_merge( array( 's', 'post_type' ), self::names() ) ) ) : self::names();
+	}
+
+	/**
 	 * What a person typed — «b_service-area, city» — as the names it holds, each once, in
 	 * the order typed. Anything that is not a name is dropped. Pure — unit-tested.
 	 *

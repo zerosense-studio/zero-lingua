@@ -43,6 +43,9 @@ final class BricksTranslator {
 	/** @var array<string,string> element_id => slot for text-bearing elements on an editor's page. */
 	private array $slotted_elements = array();
 
+	/** @var array<string,bool> …and whether its `text` is typed, not brought by a `{tag}`: it is not the title of its page. */
+	private array $typed_elements = array();
+
 	/**
 	 * The nodes Bricks is rendering, by id — `\Bricks\Frontend::$elements`, the flat map it renders children from,
 	 * where each node names its `parent`.
@@ -147,9 +150,7 @@ final class BricksTranslator {
 		if ( 'trash' === $post->post_status || 'auto-draft' === $post->post_status ) {
 			return;
 		}
-		foreach ( $this->documents->unitsFor( $post_id ) as $hash => $unit ) {
-			$this->tm->sources()->upsertSource( $hash, $unit['skeleton'], false, Producer::BRICKS );
-		}
+		$this->upsertUnits( $this->documents->unitsFor( $post_id ), false );
 	}
 
 	/**
@@ -161,9 +162,7 @@ final class BricksTranslator {
 			return;
 		}
 		Components::forget();
-		foreach ( $this->documents->componentUnits() as $hash => $unit ) {
-			$this->tm->sources()->upsertSource( $hash, $unit['skeleton'], true, Producer::BRICKS );
-		}
+		$this->upsertUnits( $this->documents->componentUnits(), true );
 	}
 
 	/**
@@ -177,9 +176,23 @@ final class BricksTranslator {
 			return;
 		}
 		GlobalElements::forget();
-		foreach ( $this->documents->globalElementUnits() as $hash => $unit ) {
-			$this->tm->sources()->upsertSource( $hash, $unit['skeleton'], true, Producer::BRICKS );
+		$this->upsertUnits( $this->documents->globalElementUnits(), true );
+	}
+
+	/**
+	 * Prime existing rows once and skip unchanged upserts.
+	 *
+	 * @param array<string,array{skeleton:string,placeholders?:array<int,string>}> $units
+	 */
+	private function upsertUnits( array $units, bool $global ): void {
+		$sources = $this->tm->sources();
+		$primed  = $sources->primeSourceRows( array_map( 'strval', array_keys( $units ) ) );
+		foreach ( $units as $hash => $unit ) {
+			if ( ! $sources->sourceRowHolds( (string) $hash, $unit['skeleton'], $global, Producer::BRICKS ) ) {
+				$sources->upsertSource( (string) $hash, $unit['skeleton'], $global, Producer::BRICKS );
+			}
 		}
+		$sources->unprimeSourceRows( $primed );
 	}
 
 	/**
@@ -231,47 +244,50 @@ final class BricksTranslator {
 		$seen    = array();
 		$printed = PrintedPage::active();
 		$found_strings = Frontier::stringsIn( $node );
-		if ( '' !== $slot && array() !== $found_strings && ! is_admin() && ! SweepRequest::measuring() && ! self::inBuilder() && Authz::barEnabled() && Authz::barHere() ) {
-			$el_id = self::elementIdOf( $element );
-			if ( '' !== $el_id ) {
-				$this->slotted_elements[ $el_id ] = $slot;
-			}
-		}
-		// Piece by piece (a rich text by paragraph, Frontier::pieces()). THE STRUCTURE CLAMP
-		// (servable()), the only one on this rail: the resolver's kses keeps the protocols
-		// honest and says nothing about structure; refusing leaves the SOURCE piece.
-		$one = function ( string $piece ) use ( $lang, $slot, $printed ): ?string {
-			$out = $this->resolver->translateText( $piece, $lang, false, false, '' === $slot ? null : $slot );
-			if ( null === $out || ! self::servable( $piece, $out ) ) {
-				return null;
-			}
-			if ( $printed && '' !== $slot ) {
-				$unit = $this->documents->extractorUnit( $piece );
-				if ( null !== $unit && isset( $this->tm->gates()->slottedHashes()[ (string) $unit['hash'] ] ) ) {
-					PrintedPage::slotted( (string) $unit['hash'], $out );
+		if ( array() !== $found_strings ) {
+			if ( '' !== $slot && ! is_admin() && ! SweepRequest::measuring() && ! self::inBuilder() && Authz::barEnabled() && Authz::barHere() ) {
+				$el_id = self::elementIdOf( $element );
+				if ( '' !== $el_id ) {
+					$this->slotted_elements[ $el_id ] = $slot;
+					$this->typed_elements[ $el_id ]   = ! str_contains( array_column( $found_strings, 'value', 'path' )['text'] ?? '{', '{' );
 				}
 			}
-			return $out;
-		};
-		foreach ( $found_strings as $found ) {
-			$value = $found['value'];
-			// One repeater path carries many values; each distinct value is
-			// rewritten once, and setPath() only touches the leaves that still
-			// hold that exact source — which is what keeps two items sharing a
-			// path from overwriting each other.
-			if ( isset( $seen[ $found['path'] . "\0" . $value ] ) ) {
-				continue;
-			}
-			$seen[ $found['path'] . "\0" . $value ] = true;
-			$translated = Frontier::rewrite( $name, $found['path'], $value, $one );
-			if ( $translated !== $value ) {
-				$settings = self::setPath( $settings, $found['path'], $value, $translated );
+			// Piece by piece (a rich text by paragraph, Frontier::pieces()). THE STRUCTURE CLAMP
+			// (servable()), the only one on this rail: the resolver's kses keeps the protocols
+			// honest and says nothing about structure; refusing leaves the SOURCE piece.
+			$one = function ( string $piece ) use ( $lang, $slot, $printed ): ?string {
+				$out = $this->resolver->translateText( $piece, $lang, false, false, '' === $slot ? null : $slot );
+				if ( null === $out || ! self::servable( $piece, $out ) ) {
+					return null;
+				}
+				if ( $printed && '' !== $slot ) {
+					$unit = $this->documents->extractorUnit( $piece );
+					if ( null !== $unit && isset( $this->tm->gates()->slottedHashes()[ (string) $unit['hash'] ] ) ) {
+						PrintedPage::slotted( (string) $unit['hash'], $out );
+					}
+				}
+				return $out;
+			};
+			foreach ( $found_strings as $found ) {
+				$value = $found['value'];
+				// One repeater path carries many values; each distinct value is
+				// rewritten once, and setPath() only touches the leaves that still
+				// hold that exact source — which is what keeps two items sharing a
+				// path from overwriting each other.
+				if ( isset( $seen[ $found['path'] . "\0" . $value ] ) ) {
+					continue;
+				}
+				$seen[ $found['path'] . "\0" . $value ] = true;
+				$translated = Frontier::rewrite( $name, $found['path'], $value, $one );
+				if ( $translated !== $value ) {
+					$settings = self::setPath( $settings, $found['path'], $value, $translated );
+				}
 			}
 		}
 		if ( false !== $this->has_link_overrides ) {
 			$settings = $this->swapNodeLinks( $settings, $lang );
 		}
-		if ( in_array( $name, self::MEDIA_SWAP_ELEMENTS, true ) && MetaReadGate::isFrontendRead() && ! self::inBuilder() && $this->tm->gates()->hasMedia() ) {
+		if ( in_array( $name, self::MEDIA_SWAP_ELEMENTS, true ) && MetaReadGate::isFrontendRead() && ! self::inBuilder() && $this->tm->gates()->hasMedia( $lang ) ) {
 			$settings = $this->swapNodeMedia( $name, $settings );
 		}
 		return $settings;
@@ -364,7 +380,7 @@ final class BricksTranslator {
 	 * the site has swapped media (0 overhead in default language, builder, wp-admin, REST, or 0 media).
 	 */
 	public function armMedia(): void {
-		if ( ! Documents::off( 'bricks-media' ) && $this->context->translating() && MetaReadGate::isFrontendRead() && ! self::inBuilder() && $this->tm->gates()->hasMedia() ) {
+		if ( ! Documents::off( 'bricks-media' ) && $this->context->translating() && MetaReadGate::isFrontendRead() && ! self::inBuilder() && $this->tm->gates()->hasMedia( $this->context->code() ) ) {
 			add_filter( 'bricks/resolve_attachment_id', array( $this, 'resolveAttachmentId' ), 10, 1 );
 		}
 	}
@@ -377,7 +393,7 @@ final class BricksTranslator {
 	 * @return mixed
 	 */
 	public function resolveAttachmentId( $attachment_id ) {
-		if ( Documents::off( 'bricks-media' ) || ! $this->context->translating() || ! MetaReadGate::isFrontendRead() || self::inBuilder() || ! $this->tm->gates()->hasMedia() ) {
+		if ( Documents::off( 'bricks-media' ) || ! $this->context->translating() || ! MetaReadGate::isFrontendRead() || self::inBuilder() || ! $this->tm->gates()->hasMedia( $this->context->code() ) ) {
 			return $attachment_id;
 		}
 		$orig_id = is_numeric( $attachment_id ) ? (int) $attachment_id : 0;
@@ -400,7 +416,7 @@ final class BricksTranslator {
 	/** Resolve a per-language media URL behind the media gate, or null to keep the original. */
 	private function swappedMediaUrl( string $url ): ?string {
 		$unit = $this->documents->mediaUnit( $url );
-		if ( null === $unit || ! isset( $this->tm->gates()->mediaHashes()[ (string) $unit['hash'] ] ) ) {
+		if ( null === $unit || ! isset( $this->tm->gates()->mediaHashes( $this->context->code() )[ (string) $unit['hash'] ] ) ) {
 			return null;
 		}
 		$this->prime();
@@ -602,6 +618,13 @@ final class BricksTranslator {
 		$el_id = self::elementIdOf( $element );
 		if ( '' !== $el_id && isset( $this->slotted_elements[ $el_id ] ) ) {
 			$attributes['_root']['data-zl-slot'] = array( $this->slotted_elements[ $el_id ] );
+			if ( $this->typed_elements[ $el_id ] ?? false ) {
+				$attributes['_root']['data-zl-typed'] = array( '1' );
+			}
+			$looping = array( '\Bricks\Query', 'is_any_looping' );
+			if ( is_callable( $looping ) && $looping() ) {
+				$attributes['_root']['data-zl-loop'] = array( '1' );
+			}
 		}
 		return $attributes;
 	}
@@ -648,6 +671,12 @@ final class BricksTranslator {
 	/** Warm the memory once for everything this page can ask for. */
 	private function prime( bool $with_slots = false ): void {
 		if ( $this->primed && ( ! $with_slots || $this->primed_slots ) ) {
+			return;
+		}
+		$lang = $this->context->code();
+		if ( '' !== $lang && \ZeroLingua\Store\ServingPack::coversChain( $lang, false ) ) {
+			$this->primed       = true;
+			$this->primed_slots = $this->primed_slots || $with_slots;
 			return;
 		}
 		$only_slots         = $this->primed;

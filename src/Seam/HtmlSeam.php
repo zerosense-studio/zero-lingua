@@ -25,6 +25,10 @@ final class HtmlSeam {
 	/** @var array<int,string> Hashes this render turned into rows, announced at shutdown. */
 	private array $promoted = array();
 
+	/** The page being served, by the posts and menu items printed in it, and where in it the text being looked up is (rowOf()). */
+	private ?PostRegions $regions = null;
+	private int $at               = 0;
+
 	/** Did this pass offer the candidate store anything? A pass that did is not «nothing» (Seam\PassMemo). */
 	private bool $offered = false;
 
@@ -51,6 +55,9 @@ final class HtmlSeam {
 	 * @var array<string,string>
 	 */
 	private array $visitor = array();
+
+	/** See failure(). */
+	private ?string $failure = null;
 
 	/** The switch, and — in auto — what this request's pass tells it (Seam\Mode). */
 	private readonly Mode $mode;
@@ -236,6 +243,30 @@ final class HtmlSeam {
 	}
 
 	/**
+	 * A piece of a page that an API answers with (a calendar's AJAX): served, never collected (L26740).
+	 */
+	public function fragment( string $html ): string {
+		$this->failure = null;
+		if ( ! $this->context->translating() || \ZeroLingua\Store\ServingPack::isEmptyForChain( $this->context->code() ) ) {
+			return $html;
+		}
+		try {
+			// Without a value, an <option>'s words are what its form sends back to the plugin.
+			$segments = array_values( array_filter( $this->segmenter->segments( $html ), static fn( array $s ): bool => 'option' !== $s['tag'] || 'text' !== $s['kind'] || ! is_int( $s['v_start'] ) || 1 === preg_match( '/<option\b[^>]*\svalue\s*=[^<]*$/i', substr( substr( $html, 0, $s['v_start'] ), -1000 ) ) ) );
+			return array() === $segments ? $html : $this->serve( $html, $segments );
+		} catch ( \Throwable $e ) {
+			$this->failure = $e->getMessage();
+			error_log( sprintf( '[ZeroLingua] A piece of HTML was served untouched: %s: %s at %s:%d', get_class( $e ), $e->getMessage(), $e->getFile(), $e->getLine() ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- as filter().
+			return $html;
+		}
+	}
+
+	/** Why the last fragment() went out as it came, or null. */
+	public function failure(): ?string {
+		return $this->failure;
+	}
+
+	/**
 	 * The pass itself, unguarded. `filter()` is the only caller.
 	 *
 	 * @param string $html The buffered document.
@@ -248,6 +279,9 @@ final class HtmlSeam {
 		// and nothing to serve: decided before the page is even segmented, so it costs
 		// neither the parse nor the memory's read.
 		if ( $this->context->isDefault() && self::privateShopPage() ) {
+			return $html;
+		}
+		if ( ! $this->context->isDefault() && \ZeroLingua\Store\ServingPack::isEmptyForChain( $this->context->code() ) ) {
 			return $html;
 		}
 		// A PASS THAT HAD NOTHING TO DO FOR THESE BYTES UNDER THIS STATE, remembered: the
@@ -489,7 +523,13 @@ final class HtmlSeam {
 			$segment['v_dash_twin'] = $v_dash_twin;
 			// …and M's twins only where they are another hash: the same one again, further down
 			// the order, could never answer what V's did not (Identity::twin()).
-			$asked                = array_values( array_filter( array( $v_twin['hash'] ?? null, $v_dash_twin['hash'] ?? null ) ) );
+			$asked = array();
+			if ( null !== $v_twin ) {
+				$asked[] = (string) $v_twin['hash'];
+			}
+			if ( null !== $v_dash_twin ) {
+				$asked[] = (string) $v_dash_twin['hash'];
+			}
 			$segment['m']         = $marks;
 			$segment['m_num']     = null === $marks ? null : $this->identity->numericMarks( $marks );
 			$segment['twin']      = null === $marks ? null : $this->identity->twin( (string) $marks['skeleton'], $asked );
@@ -545,7 +585,8 @@ final class HtmlSeam {
 	 * @param array<string,true>|null        $served what the structural layer served, when already read
 	 */
 	private function serve( string $html, array $segments, ?array $served = null ): string {
-		$lang = $this->context->code();
+		$lang          = $this->context->code();
+		$this->regions = new PostRegions( $html );
 		// What the structural layer was offered and refused stands a segment down, like
 		// what it served: it decides first. Read once per page.
 		$refused = $this->resolver->refused();
@@ -556,9 +597,15 @@ final class HtmlSeam {
 		// Segmenter already gave the segment (its tokens, an attribute's value).
 		$open = array();
 		foreach ( $segments as $segment ) {
-			if ( ! self::alreadyServed( $segment, $served ) && ! self::wasRefused( $segment, $refused ) ) {
+			if ( ( ! self::alreadyServed( $segment, $served ) || $this->saysItsOwn( $html, $segment, $lang ) ) && ! self::wasRefused( $segment, $refused ) ) {
 				$open[] = $segment;
 			}
+		}
+		if ( empty( $open ) ) {
+			return $html;
+		}
+		if ( \ZeroLingua\Store\ServingPack::coversChain( $lang ) ) {
+			return $this->servePacked( $html, $open, $lang );
 		}
 		$segments = $this->identify( $html, $open );
 		if ( empty( $segments ) ) {
@@ -568,14 +615,21 @@ final class HtmlSeam {
 		$hashes    = array();
 		$skeletons = array();
 		$seg_ids   = array();
+		$places    = array(); // of the texts with words of their own somewhere: whose they are here
 		foreach ( $segments as $idx => $segment ) {
 			$ids             = self::identitiesOf( $segment );
 			$seg_ids[ $idx ] = $ids;
 			foreach ( $ids as $candidate ) {
-				$hashes[ $candidate['unit']['hash'] ] = true;
-				$skeletons[]                          = (string) $candidate['unit']['skeleton'];
+				$hash            = (string) $candidate['unit']['hash'];
+				$hashes[ $hash ] = true;
+				$skeletons[]     = (string) $candidate['unit']['skeleton'];
+				$place           = $this->tm->reader()->hasOwnWords( $hash, $lang ) ? $this->placeAt( self::intVal( $segment, 'v_start' ) ) : '';
+				if ( '' !== $place ) {
+					$places[ $hash ][] = $place;
+				}
 			}
 		}
+		$this->tm->reader()->primeOwn( $places, $lang );
 		// One IN() for the page, so every per-segment lookup below is a memo hit — the
 		// lookups under a key the identity re-key has not moved yet included.
 		$this->tm->primer()->prime( array_keys( $hashes ), $lang, $skeletons );
@@ -583,12 +637,13 @@ final class HtmlSeam {
 		$plan     = array();
 		$visitors = array();
 		foreach ( $segments as $idx => $segment ) {
-			$planned = false;
+			$planned  = false;
+			$this->at = self::intVal( $segment, 'v_start' );
 			foreach ( $seg_ids[ $idx ] ?? array() as $candidate ) {
 				// The LOOKUP only: the skeleton becomes servable bytes at splice time, against
 				// the placeholders the page carries THEN (Resolver::translateUnit) — with the
 				// row's `mark_order` (PLAN-DEUDA D60), so tags the translation moved are not re-guessed.
-				$row      = $this->tm->reader()->translateRow( (string) $candidate['unit']['hash'], $lang, null, null, (string) $candidate['unit']['skeleton'] );
+				$row      = $this->rowOf( (string) $candidate['unit']['hash'], $lang, (string) $candidate['unit']['skeleton'] );
 				$skeleton = $row['text'] ?? null;
 				if ( null === $skeleton ) {
 					continue;
@@ -625,6 +680,191 @@ final class HtmlSeam {
 				);
 			}
 		}
+		$plan = array_merge( $plan, $this->originals( $visitors, $lang ) );
+		return empty( $plan ) ? $html : $this->splice( $html, $plan );
+	}
+
+	/**
+	 * Fast target render when OPcache ServingPack covers $lang: checks verbatim first in O(1) RAM
+	 * and skips computing marks, twins, and numeric variants unless needed.
+	 *
+	 * @param array<int,array<string,mixed>> $open
+	 */
+	private function servePacked( string $html, array $open, string $lang ): string {
+		$plan     = array();
+		$visitors = array();
+
+		foreach ( $open as $segment ) {
+			$this->at = self::intVal( $segment, 'v_start' );
+			if ( ! empty( $segment['ugc'] ) ) {
+				$identified = $this->identify( $html, array( $segment ) );
+				if ( array() === $identified ) {
+					continue;
+				}
+				$seg = $identified[0];
+				foreach ( self::identitiesOf( $seg ) as $candidate ) {
+					$row = $this->rowOf( (string) $candidate['unit']['hash'], $lang, (string) $candidate['unit']['skeleton'] );
+					if ( null === $row ) {
+						continue;
+					}
+					$on     = (string) $candidate['span'];
+					$is_m   = 'm' === $on || 'm_num' === $on;
+					$step   = array(
+						'start'    => $is_m ? self::intVal( $seg, 'm_start' ) : self::intVal( $seg, 'v_start' ),
+						'len'      => $is_m ? self::intVal( $seg, 'm_len' ) : self::intVal( $seg, 'v_len' ),
+						'kind'     => self::strVal( $seg, 'kind' ),
+						'span'     => $on,
+						'unit'     => $candidate['unit'],
+						'skeleton' => $row['text'],
+						'order'    => $row['order'],
+					);
+					$plan[] = $step;
+					self::noteVisitor( $visitors, $html, $seg, $step );
+					break;
+				}
+				continue;
+			}
+
+			if ( 'attr' === $segment['kind'] ) {
+				$unit = $this->identity->attribute( self::strVal( $segment, 'value' ) );
+				if ( null === $unit ) {
+					continue;
+				}
+				$skel = (string) $unit['skeleton'];
+				$row  = $this->rowOf( (string) $unit['hash'], $lang, $skel );
+				if ( null === $row && 1 === preg_match( '/[\x80-\xFF]/', $skel ) ) {
+					$t1 = $this->identity->twin( $skel );
+					if ( null !== $t1 ) {
+						$row = $this->rowOf( $t1, $lang, $skel );
+					}
+					if ( null === $row ) {
+						$t2 = $this->identity->dashTwin( $skel );
+						if ( null !== $t2 && $t2 !== $t1 ) {
+							$row = $this->rowOf( $t2, $lang, $skel );
+						}
+					}
+				}
+				if ( null !== $row ) {
+					$plan[] = array(
+						'start'    => self::intVal( $segment, 'v_start' ),
+						'len'      => self::intVal( $segment, 'v_len' ),
+						'kind'     => 'attr',
+						'span'     => 'v',
+						'unit'     => $unit,
+						'skeleton' => $row['text'],
+						'order'    => $row['order'],
+					);
+				}
+				continue;
+			}
+
+			$v_start = self::intVal( $segment, 'v_start' );
+			$v_len   = self::intVal( $segment, 'v_len' );
+			$m_start = self::intVal( $segment, 'm_start' );
+			$m_len   = self::intVal( $segment, 'm_len' );
+			$raw     = substr( $html, $v_start, $v_len );
+			$same    = $v_start === $m_start && $v_len === $m_len;
+			$has_amp = str_contains( $raw, '&' );
+			$v       = $this->identity->verbatim( $raw );
+			$hit     = null;
+
+			if ( null !== $v ) {
+				$row = $this->rowOf( (string) $v['hash'], $lang, (string) $v['skeleton'] );
+				if ( null !== $row ) {
+					$hit = array( 'span' => 'v', 'unit' => $v, 'row' => $row );
+				} elseif ( $has_amp ) {
+					$seen = array();
+					foreach ( array( $this->identity->verbatimTwin( $raw ), $this->identity->verbatimDashTwin( $raw ) ) as $vt ) {
+						if ( ! is_array( $vt ) ) {
+							continue;
+						}
+						$vh = (string) $vt['hash'];
+						if ( '' === $vh || isset( $seen[ $vh ] ) ) {
+							continue;
+						}
+						$seen[ $vh ] = true;
+						$row         = $this->rowOf( $vh, $lang, (string) $vt['skeleton'] );
+						if ( null !== $row ) {
+							$hit = array(
+								'span' => 'v',
+								'unit' => array(
+									'skeleton'     => (string) $vt['skeleton'],
+									'placeholders' => $v['placeholders'],
+									'hash'         => $vh,
+								),
+								'row'  => $row,
+							);
+							break;
+						}
+					}
+				}
+			}
+
+			if ( null === $hit ) {
+				$plain_same = $same && ! $has_amp && ! str_contains( $raw, '<' );
+				$m          = $plain_same
+					? ( null === $v ? null : $v + array( 'tags' => 0 ) )
+					: $this->identity->marks( $same ? $raw : substr( $html, $m_start, $m_len ) );
+				if ( null !== $m ) {
+					$m_skel = (string) $m['skeleton'];
+					$row    = $plain_same ? null : $this->rowOf( (string) $m['hash'], $lang, $m_skel );
+					if ( null !== $row ) {
+						$hit = array( 'span' => 'm', 'unit' => $m, 'row' => $row );
+					}
+					if ( null === $hit && 1 === preg_match( '/[\x80-\xFF]/', $m_skel ) ) {
+						$t1 = $this->identity->twin( $m_skel );
+						if ( null !== $t1 ) {
+							$row = $this->rowOf( $t1, $lang, $m_skel );
+							if ( null !== $row ) {
+								$hit = array( 'span' => 'm', 'unit' => $m, 'row' => $row );
+							}
+						}
+						if ( null === $hit ) {
+							$t2 = $this->identity->dashTwin( $m_skel );
+							if ( null !== $t2 && $t2 !== $t1 ) {
+								$row = $this->rowOf( $t2, $lang, $m_skel );
+								if ( null !== $row ) {
+									$hit = array( 'span' => 'm', 'unit' => $m, 'row' => $row );
+								}
+							}
+						}
+					}
+					if ( null === $hit && false !== strpbrk( $m_skel, '0123456789' ) ) {
+						$m_num = $this->identity->numericMarks( $m );
+						if ( null !== $m_num ) {
+							$row = $this->rowOf( (string) $m_num['hash'], $lang, (string) $m_num['skeleton'] );
+							if ( null !== $row ) {
+								$hit = array( 'span' => 'm_num', 'unit' => $m_num, 'row' => $row );
+							}
+						}
+					}
+				}
+			}
+
+			if ( null !== $hit ) {
+				$on     = $hit['span'];
+				$is_m   = 'm' === $on || 'm_num' === $on;
+				$plan[] = array(
+					'start'    => $is_m ? $m_start : $v_start,
+					'len'      => $is_m ? $m_len : $v_len,
+					'kind'     => self::strVal( $segment, 'kind' ),
+					'span'     => $on,
+					'unit'     => $hit['unit'],
+					'skeleton' => $hit['row']['text'],
+					'order'    => $hit['row']['order'],
+				);
+			} elseif ( null !== $v && str_contains( (string) $v['skeleton'], '<a' ) && array() !== $this->tm->gates()->linkVersions( (string) $v['hash'], $lang ) ) {
+				$plan[] = array(
+					'start' => $v_start,
+					'len'   => $v_len,
+					'kind'  => self::strVal( $segment, 'kind' ),
+					'span'  => 'v',
+					'unit'  => $v,
+					'links' => true,
+				);
+			}
+		}
+
 		$plan = array_merge( $plan, $this->originals( $visitors, $lang ) );
 		return empty( $plan ) ? $html : $this->splice( $html, $plan );
 	}
@@ -884,6 +1124,10 @@ final class HtmlSeam {
 					// source, because the source at least still works.
 					continue;
 				}
+				// Where WordPress curled the page's quotes and dashes, it curls the translation's.
+				if ( 1 === preg_match( Identity::CURLED, strip_tags( $current ) ) && function_exists( 'wptexturize' ) ) {
+					$replacement = wptexturize( $replacement );
+				}
 			}
 			// NOTHING A READER CAN SEE IS NEVER SPLICED: an empty answer (a persistent cache's ""
 			// for a miss, a translation kses emptied) took a run's links with it — Peter's
@@ -902,6 +1146,70 @@ final class HtmlSeam {
 		}
 		$this->edits = $edits;
 		return $html;
+	}
+
+	/**
+	 * What the page serves for a text no builder door served. A custom field printed by Elementor, an ACF block or a
+	 * shortcode comes here with no name: first the words of its own of the post it is printed in ($at, PostRegions), the
+	 * page's outside any (ServingReader::ownFieldSlot()). A title or a menu item whose own words ARE the original comes
+	 * here too, already served: it stays as it is.
+	 *
+	 * @return array{text:string,order:?string}|null
+	 */
+	private function rowOf( string $hash, string $lang, string $skeleton ): ?array {
+		$row = $this->resolver->refused()->hasHash( $hash ) ? null : $this->wordsOf( $hash, $lang, $skeleton );
+		// Neither an opted-out field nor a text of what is kept in the original.
+		return null !== $row && array() !== SiteOptions::originalOnly() && $this->tm->reader()->keptInOriginal( $this->regions?->at( $this->at ) ?: null, $hash ) ? null : $row;
+	}
+
+	/** @return array{text:string,order:?string}|null */
+	private function wordsOf( string $hash, string $lang, string $skeleton ): ?array {
+		$reader = $this->tm->reader();
+		if ( ! $reader->hasOwnWords( $hash, $lang ) ) {
+			return $reader->translateRow( $hash, $lang, null, null, $skeleton );
+		}
+		$place = $this->placeAt( $this->at );
+		$post  = str_starts_with( $place, 'post:' ) ? (int) substr( $place, 5 ) : 0;
+		$slot  = $post > 0 ? $reader->ownFieldSlot( $hash, $lang, $post ) : $place;
+		if ( null === $slot && $reader->keepsOriginal( $hash, $lang, $post, $skeleton ) ) {
+			return array( 'text' => $skeleton, 'order' => null );
+		}
+		return null !== $slot && $reader->keptInOriginal( $slot, $hash ) ? null : $reader->translateRow( $hash, $lang, null, $slot, $skeleton );
+	}
+
+	/** Whose text a byte of the page is, as its slots begin: the post or menu item printed there, or the page's own post. */
+	private function placeAt( int $offset ): string {
+		$place = (string) $this->regions?->at( $offset );
+		return '' !== $place ? $place : self::pagePlace();
+	}
+
+	/** The page's own post, as its slots begin, or ''. */
+	private static function pagePlace(): string {
+		return is_singular() ? 'post:' . (int) get_queried_object_id() : '';
+	}
+
+	/**
+	 * A text that looks served because a translation on this page says the same («FAQ» kept as «FAQ»): it is still
+	 * looked up where its post has words of its own for the field, or where another post or a menu printed it.
+	 *
+	 * @param array<string,mixed> $segment
+	 */
+	private function saysItsOwn( string $html, array $segment, string $lang ): bool {
+		$reader = $this->tm->reader();
+		if ( ! $reader->anyOwnWords( $lang ) ) {
+			return false;
+		}
+		$page  = self::pagePlace();
+		$place = $this->placeAt( self::intVal( $segment, 'v_start' ) );
+		foreach ( $this->identify( $html, array( $segment ) ) as $known ) {
+			foreach ( self::identitiesOf( $known ) as $one ) {
+				$hash = (string) $one['unit']['hash'];
+				if ( $reader->hasOwnWords( $hash, $lang ) && ( $place !== $page || null !== $reader->ownFieldSlot( $hash, $lang, (int) substr( $page, 5 ) ) ) ) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	/** Where this render's new rows were seen, for the queue's hook. */

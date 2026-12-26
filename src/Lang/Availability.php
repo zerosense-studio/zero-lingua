@@ -12,6 +12,7 @@ namespace ZeroLingua\Lang;
 
 use ZeroLingua\Core\Hooks;
 use ZeroLingua\Security\Authz;
+use ZeroLingua\Seo\OriginalOnly;
 use ZeroLingua\Routing\HomeUrl;
 use ZeroLingua\Routing\HostMap;
 use ZeroLingua\Routing\ListingPage;
@@ -122,12 +123,17 @@ final class Availability {
 
 	/**
 	 * The languages a URL of this object is advertised in: enabled, live, and the object exists there — in the
-	 * registry's order.
+	 * registry's order; one of a kind kept in the original, in the original's alone.
 	 *
 	 * @return array<int,array<string,mixed>>
 	 */
 	public function publicLanguages( int $id, string $kind = PostAbsent::POST ): array {
-		return array_values( array_filter( $this->registry->live(), fn( array $lang ): bool => $this->serves( $id, is_scalar( $lang['code'] ?? null ) ? (string) $lang['code'] : '', $kind ) ) );
+		$out = array_values( array_filter( $this->registry->live(), fn( array $lang ): bool => $this->serves( $id, is_scalar( $lang['code'] ?? null ) ? (string) $lang['code'] : '', $kind ) ) );
+		if ( count( $out ) < 2 || ! OriginalOnly::covers( $kind, $id ) ) {
+			return $out;
+		}
+		$own = array_values( array_filter( $out, static fn( array $lang ): bool => ! empty( $lang['default'] ) ) );
+		return array_slice( array() === $own ? $out : $own, 0, 1 );
 	}
 
 	/**
@@ -140,10 +146,18 @@ final class Availability {
 	public function xDefaultFor( int $id, string $kind = PostAbsent::POST ): ?array {
 		$x_default = $this->registry->xDefaultLang();
 		$x_code    = null !== $x_default && is_scalar( $x_default['code'] ?? null ) ? (string) $x_default['code'] : '';
+		if ( null !== $x_default && OriginalOnly::covers( $kind, $id ) ) {
+			return $this->publicLanguages( $id, $kind )[0] ?? null;
+		}
 		if ( null === $x_default || $this->serves( $id, $x_code, $kind ) ) {
 			return $x_default;
 		}
 		return $this->redirectLanguageFor( $id, $kind, $x_code );
+	}
+
+	/** @param array<string,mixed> $lang */
+	public function urlFor( int $id, string $kind, array $lang ): string {
+		return null === $this->url_for ? '' : (string) ( $this->url_for )( $id, $kind, $lang );
 	}
 
 	/**

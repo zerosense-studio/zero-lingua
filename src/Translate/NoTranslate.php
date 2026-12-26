@@ -53,9 +53,24 @@ final class NoTranslate {
 		if ( ! is_array( $attrs ) || array() === $attrs ) {
 			return false;
 		}
-		$own = is_array( $attrs['attributes'] ?? null ) ? array_change_key_case( $attrs['attributes'] ) : array();
-		return self::says( $own['translate'] ?? null, $own['class'] ?? null )
-			|| self::says( null, $attrs['className'] ?? null );
+		if ( isset( $attrs['attributes'] ) && is_array( $attrs['attributes'] ) ) {
+			$translate = null;
+			$class     = null;
+			foreach ( $attrs['attributes'] as $k => $v ) {
+				if ( ! is_string( $k ) ) {
+					continue;
+				}
+				if ( 'translate' === $k || ( ( 't' === $k[0] || 'T' === $k[0] ) && 0 === strcasecmp( $k, 'translate' ) ) ) {
+					$translate = $v;
+				} elseif ( 'class' === $k || ( ( 'c' === $k[0] || 'C' === $k[0] ) && 0 === strcasecmp( $k, 'class' ) ) ) {
+					$class = $v;
+				}
+			}
+			if ( self::says( $translate, $class ) ) {
+				return true;
+			}
+		}
+		return self::says( null, $attrs['className'] ?? null );
 	}
 
 	/**

@@ -47,6 +47,9 @@ final class Identity {
 		"\u{00D7}" => 'x',
 	);
 
+	/** The entities wptexturize() writes, in any locale's quotes: the text was printed through it (HtmlSeam::splice()). */
+	public const CURLED = '/&#(?:82(?:1[1267]|2[0-2]|30|4[23])|215);|&[lr][sda]quo;/';
+
 	/** …the same two sets as the ENTITIES wptexturize() writes into the bytes, folded over V's raw run (verbatimTwin(), verbatimDashTwin()). */
 	private const TEXTURIZED_ENTITIES = array(
 		'&#8230;' => '...',
@@ -67,6 +70,9 @@ final class Identity {
 	/** Most wptexturize() round-trip answers kept on one instance. */
 	private const TEXTURIZE_MEMO_CAP = 512;
 
+	/** Most marks() answers kept on one instance (repeated cards/nav items). */
+	private const MARKS_MEMO_CAP = 512;
+
 	/**
 	 * TEXTURIZED_ENTITIES and the quote entities THIS site's wptexturize() writes, read once per
 	 * instance off wptexturize() itself (quoteEntities()); null until a run with an entity asks.
@@ -77,6 +83,9 @@ final class Identity {
 
 	/** @var array<string,string> folded text => wptexturize() output, per instance. */
 	private array $texturized = array();
+
+	/** @var array<string,array{skeleton:string,placeholders:array<int,string>,hash:string,tags:int}|null> */
+	private array $marks_memo = array();
 
 	public function __construct(
 		private readonly Extractor $extractor,
@@ -99,6 +108,17 @@ final class Identity {
 	 * @return array{skeleton:string,placeholders:array<int,string>,hash:string,tags:int}|null
 	 */
 	public function marks( string $raw ): ?array {
+		if ( array_key_exists( $raw, $this->marks_memo ) ) {
+			return $this->marks_memo[ $raw ];
+		}
+		if ( count( $this->marks_memo ) >= self::MARKS_MEMO_CAP ) {
+			$this->marks_memo = array();
+		}
+		return $this->marks_memo[ $raw ] = $this->computeMarks( $raw );
+	}
+
+	/** @return array{skeleton:string,placeholders:array<int,string>,hash:string,tags:int}|null */
+	private function computeMarks( string $raw ): ?array {
 		$tags   = array();
 		$marked = str_contains( $raw, '<' )
 			? (string) preg_replace_callback(

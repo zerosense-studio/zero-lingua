@@ -18,8 +18,17 @@ final class SwitcherBlock {
 
 	public function __construct( private readonly Switcher $switcher ) {}
 
-	public function register(): void {
-		add_action( 'init', array( $this, 'registerBlock' ) );
+	public function register( bool $front = false ): void {
+		add_action( 'init', array( $this, $front ? 'registerFrontBlock' : 'registerBlock' ) );
+	}
+
+	/** Anonymous front-end read: register the block for SSR without loading editor-only brand/admin settings classes. */
+	public function registerFrontBlock(): void {
+		register_block_type(
+			ZERO_LINGUA_DIR . 'assets/blocks/switcher',
+			array( 'render_callback' => array( $this, 'render' ) )
+		);
+		add_action( 'enqueue_block_editor_assets', array( $this, 'localizeEditorScript' ) );
 	}
 
 	public function registerBlock(): void {
@@ -27,6 +36,10 @@ final class SwitcherBlock {
 			ZERO_LINGUA_DIR . 'assets/blocks/switcher',
 			array( 'render_callback' => array( $this, 'render' ) )
 		);
+		$this->localizeEditorScript();
+	}
+
+	public function localizeEditorScript(): void {
 		// The Ø seal, Settings link and shared inspector notice on the block's editorScript handle.
 		wp_localize_script(
 			'zero-lingua-switcher-editor-script',

@@ -307,9 +307,9 @@ final class Units {
 	 * @return array{0:int[],1:string} the ids and the SELECT WordPress ran
 	 */
 	private function postIds( array $types, string $search, int $after, int $limit ): array {
-		$where = static function ( string $sql, \WP_Query $query ) use ( $after ): string {
+		$where = static function ( $sql, $query = null ) use ( $after ) {
 			global $wpdb;
-			return $query->get( 'zl_selector_after' ) === $after ? $sql . $wpdb->prepare( " AND {$wpdb->posts}.ID > %d", $after ) : $sql;
+			return $query instanceof \WP_Query && $query->get( 'zl_selector_after' ) === $after ? ( is_string( $sql ) ? $sql : '' ) . $wpdb->prepare( " AND {$wpdb->posts}.ID > %d", $after ) : $sql;
 		};
 		add_filter( 'posts_where', $where, 10, 2 );
 		try {
@@ -346,9 +346,11 @@ final class Units {
 		if ( array() === $taxonomies ) {
 			return array();
 		}
-		$clauses = static function ( array $pieces ) use ( $after ): array {
+		$clauses = static function ( $pieces ) use ( $after ) {
 			global $wpdb;
-			$pieces['where'] .= $wpdb->prepare( ' AND t.term_id > %d', $after );
+			if ( is_array( $pieces ) && is_string( $pieces['where'] ?? null ) ) {
+				$pieces['where'] .= $wpdb->prepare( ' AND t.term_id > %d', $after );
+			}
 			return $pieces;
 		};
 		add_filter( 'terms_clauses', $clauses );

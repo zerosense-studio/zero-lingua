@@ -63,7 +63,7 @@ final class Align {
 	 *
 	 * @param list<array{0:string,1:string}> $source [kind of block, text]
 	 * @param list<array{0:string,1:string}> $target [kind of block, text]
-	 * @return array{pairs:list<array{key:string,source:string,target:string}>,source_only:array<int|string,string>,target_only:array<int|string,string>,by_length?:bool}
+	 * @return array{pairs:list<array{key:string,source:string,target:string,by_length?:true}>,source_only:array<int|string,string>,target_only:array<int|string,string>,by_length?:bool}
 	 */
 	public static function byShape( array $source, array $target ): array {
 		$source = array_values( $source );
@@ -72,7 +72,11 @@ final class Align {
 		if ( array_column( $source, 0 ) !== array_column( $target, 0 ) && ( count( $source ) !== count( $target ) || self::shifted( $texts[0], $texts[1] ) ) ) {
 			return array( 'by_length' => true ) + self::byLength( $source, $target );
 		}
-		return self::byPosition( $texts[0], $texts[1] );
+		$out = self::byPosition( $texts[0], $texts[1] );
+		foreach ( self::moved( $texts[0], $texts[1] ) as $i ) {
+			$out['pairs'][ $i ]['by_length'] = true;
+		}
+		return $out;
 	}
 
 	/** Runs of 1-1 pairs shorter than this are not taken (byLength()). */
@@ -87,8 +91,8 @@ final class Align {
 	/**
 	 * Pairs a merged/split copy by text lengths (Gale & Church dynamic programme), keeping only
 	 * the safe pairs: one-to-one inside a run of at least three, same figures both sides, lengths
-	 * within 2.5x, and no alternative within MARGIN. A wrong pair of legal text weighs more than an
-	 * untranslated paragraph. The import serves these unreviewed under a mark of their own.
+	 * within 2.5x, no alternative within MARGIN, and no name that says otherwise (crossed()). A wrong
+	 * pair of legal text weighs more than an untranslated paragraph. The import serves these unreviewed.
 	 *
 	 * @param list<array{0:string,1:string}> $source [kind of block, text]
 	 * @param list<array{0:string,1:string}> $target [kind of block, text]
@@ -185,6 +189,7 @@ final class Align {
 			}
 			$run = array();
 		}
+		$taken = array_diff_key( $taken, self::crossed( $texts[0], $texts[1], $taken ) );
 		$pairs = array();
 		foreach ( $taken as $si => $ti ) {
 			$pairs[] = array( 'key' => (string) $si, 'source' => (string) $texts[0][ $si ], 'target' => (string) $texts[1][ $ti ] );
@@ -194,6 +199,66 @@ final class Align {
 			'source_only' => array_diff_key( $texts[0], $taken ),
 			'target_only' => array_diff_key( $texts[1], array_flip( $taken ) ),
 		);
+	}
+
+	/**
+	 * The pairs NAMES contradict: a word that one text of each side says, capitalised, and those two are not the pair.
+	 * As many names said by both texts of the pair outweigh them («Teatro» is a word in one language, a name in
+	 * another), unless the other pair the name points at falls: then the two were swapped.
+	 *
+	 * @param array<int,string> $source
+	 * @param array<int,string> $target
+	 * @param array<int,int>    $pairs source index => target index
+	 * @return array<int,true> source index => true
+	 */
+	private static function crossed( array $source, array $target, array $pairs ): array {
+		$said = array();
+		foreach ( array( $source, $target ) as $side => $texts ) {
+			foreach ( $texts as $i => $text ) {
+				preg_match_all( '/(?<!\pL)\pL{4,}/u', self::plain( $text ), $m );
+				foreach ( $m[0] as $word ) {
+					$low                         = mb_strtolower( $word );
+					$said[ $low ][ $side ][ $i ] = ( $said[ $low ][ $side ][ $i ] ?? false ) || mb_substr( $low, 0, 1 ) !== mb_substr( $word, 0, 1 );
+				}
+			}
+		}
+		$whose = array_flip( $pairs );
+		$votes = array();
+		$swaps = array();
+		foreach ( $said as $by ) {
+			[ $s, $t ] = array( $by[0] ?? array(), $by[1] ?? array() );
+			if ( array( true ) !== array_values( $s ) || array( true ) !== array_values( $t ) ) {
+				continue;
+			}
+			[ $si, $ti ] = array( (int) key( $s ), (int) key( $t ) );
+			$says        = ( $pairs[ $si ] ?? null ) === $ti ? 1 : -1;
+			$both        = array_unique( array( $si, $whose[ $ti ] ?? $si ) );
+			foreach ( $both as $i ) {
+				$votes[ $i ] = ( $votes[ $i ] ?? 0 ) + $says;
+			}
+			if ( $says < 0 ) {
+				$swaps[] = $both;
+			}
+		}
+		$out = array();
+		foreach ( $swaps as $both ) {
+			if ( min( array_map( static fn( int $i ): int => $votes[ $i ], $both ) ) < 0 ) {
+				$out += array_fill_keys( $both, true );
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * The lines of two lists paired one by one whose order the copy changed: from the first a name contradicts to the last.
+	 *
+	 * @param array<int,string> $source
+	 * @param array<int,string> $target
+	 * @return list<int>
+	 */
+	private static function moved( array $source, array $target ): array {
+		$at = array_keys( self::crossed( $source, $target, array_keys( $source ) ) );
+		return array() === $at ? array() : range( min( $at ), max( $at ) );
 	}
 
 	/** What a text says: tags out, entities read (shifted(), byLength()). */
@@ -227,7 +292,7 @@ final class Align {
 	 * @param list<array<string,mixed>> $target_nodes
 	 * @param null|callable(array<string,mixed>):list<array{path:string,value:string}> $strings
 	 *        what a node says; defaults to the collector's own reading (Frontier + component overrides)
-	 * @return array{pairs:list<array{key:string,source:string,target:string}>,source_only:array<string,string>,target_only:array<string,string>,by_position:int}
+	 * @return array{pairs:list<array{key:string,source:string,target:string,by_length?:true}>,source_only:array<string,string>,target_only:array<string,string>,by_position:int}
 	 */
 	public static function bricks( array $source_nodes, array $target_nodes, ?callable $strings = null ): array {
 		$strings ??= array( self::class, 'nodeStrings' );
@@ -263,7 +328,7 @@ final class Align {
 	 *
 	 * @param array<int,array<string,mixed>> $source_tree
 	 * @param array<int,array<string,mixed>> $target_tree
-	 * @return array{pairs:list<array{key:string,source:string,target:string}>,source_only:array<string,string>,target_only:array<string,string>,by_position:int}
+	 * @return array{pairs:list<array{key:string,source:string,target:string,by_length?:true}>,source_only:array<string,string>,target_only:array<string,string>,by_position:int}
 	 */
 	public static function elementor( array $source_tree, array $target_tree ): array {
 		$s_kept = $s_refused = $t_kept = $t_refused = array();
@@ -292,7 +357,7 @@ final class Align {
 
 	/**
 	 * Shared builder-tree pairing: match by id, then unmatched nodes by position per type, then
-	 * paragraph-split `html` fields only when both sides cut into the same count.
+	 * paragraph-split `html` fields when both sides cut into the same count, and by length when not (`by_length` on the pair).
 	 *
 	 * @param array<string,array<string,mixed>>                                          $s_kept
 	 * @param array<string,array<string,mixed>>                                          $t_kept
@@ -301,7 +366,7 @@ final class Align {
 	 * @param callable(array<string,mixed>):string                                       $kind
 	 * @param callable(array<string,mixed>):list<array{path:string,value:string,html:bool,el:string}> $read
 	 * @param callable(string,string,string):(?list<string>)                             $split
-	 * @return array{pairs:list<array{key:string,source:string,target:string}>,source_only:array<string,string>,target_only:array<string,string>,by_position:int}
+	 * @return array{pairs:list<array{key:string,source:string,target:string,by_length?:true}>,source_only:array<string,string>,target_only:array<string,string>,by_position:int}
 	 */
 	private static function pairTreeNodes( array $s_kept, array $t_kept, array $s_refused, array $t_refused, callable $kind, callable $read, callable $split, bool $skip_empty_loose ): array {
 		$s_str   = array_map( $read, $s_kept );
@@ -320,7 +385,12 @@ final class Align {
 			}
 		}
 		$by_position = 0;
+		$review      = array(); // element id, or key of a paragraph => true: paired in another order (moved()), served and to review
+		$says        = static fn( array $ids, array $of ): array => array_map( static fn( $id ): string => implode( "\n", array_column( $of[ $id ], 'value' ) ), $ids );
 		foreach ( $s_loose as $type => $ids ) {
+			foreach ( self::moved( $says( $ids, $s_str ), $says( $t_loose[ $type ] ?? array(), $t_str ) ) as $i ) {
+				$review[ $ids[ $i ] ] = true;
+			}
 			foreach ( $ids as $i => $id ) {
 				if ( isset( $t_loose[ $type ][ $i ] ) ) {
 					$map[ $id ] = $t_loose[ $type ][ $i ];
@@ -360,7 +430,7 @@ final class Align {
 			}
 		}
 
-		$cut = static function ( array $texts, bool $mine ) use ( $html, $source, $target, $split ): array {
+		$cut = static function ( array $texts, bool $mine ) use ( $html, $source, $target, $split, &$review ): array {
 			$out = array();
 			foreach ( $texts as $key => $text ) {
 				$meta   = $html[ $key ] ?? null;
@@ -373,12 +443,33 @@ final class Align {
 				foreach ( $pieces as $i => $piece ) {
 					$out[ $key . '#' . $i ] = $piece;
 				}
+				foreach ( $mine ? array() : self::moved( (array) $other, $pieces ) as $i ) {
+					$review[ $key . '#' . $i ] = true;
+				}
 			}
 			return $out;
 		};
-		$target             = $cut( $target, false );
-		$source             = $cut( $source, true );
-		$out                = self::byKey( $source, $target );
+		$cut_target = $cut( $target, false );
+		$cut_source = $cut( $source, true );
+		$out        = self::byKey( $cut_source, $cut_target );
+		foreach ( $out['pairs'] as $n => $pair ) {
+			if ( isset( $review[ $pair['key'] ] ) || isset( $review[ strstr( $pair['key'], '|', true ) ] ) ) {
+				$out['pairs'][ $n ]['by_length'] = true;
+			}
+		}
+		// Another number of paragraphs on each side: what the lengths pair safely, as byShape() does for a block body.
+		foreach ( array_intersect_key( $html, $target, $out['target_only'] ) as $key => [ $el, $path ] ) {
+			$pieces = array_map( static fn( string $text ): array => array_map( static fn( string $piece ): array => array( '', $piece ), $split( $el, $path, $text ) ?? array() ), array( $source[ $key ], $target[ $key ] ) );
+			$near   = self::byLength( ...$pieces );
+			unset( $out['target_only'][ $key ] );
+			foreach ( $near['target_only'] as $i => $text ) {
+				$out['target_only'][ $key . '#' . $i ] = $text;
+			}
+			foreach ( $near['pairs'] as $pair ) {
+				$out['pairs'][] = array( 'key' => $key . '#' . $pair['key'], 'by_length' => true ) + $pair;
+				unset( $out['source_only'][ $key . '#' . $pair['key'] ] );
+			}
+		}
 		$out['by_position'] = $by_position;
 		return $out;
 	}

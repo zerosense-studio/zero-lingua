@@ -88,7 +88,8 @@ final class ReviewerInvite {
 
 	public function register(): void {
 		( new InviteRoutes( $this ) )->register();
-		add_action( 'template_redirect', array( $this, 'handleRedeem' ), 1 );
+		// Before Availability::guard() (`wp`, 10), which sends a visitor of a language not live yet to the source.
+		add_action( 'wp', array( $this, 'handleRedeem' ), 1 );
 		add_action( 'admin_init', array( $this, 'shieldAdmin' ), 1 );
 		add_filter( 'show_admin_bar', static fn( $show ) => $show && ! self::isMagicReviewer( get_current_user_id() ), 20 );
 		add_filter( 'user_has_cap', array( $this, 'filterUserCaps' ), 20, 4 );
@@ -105,18 +106,22 @@ final class ReviewerInvite {
 	/**
 	 * Block profile edits, promotion, and deletion by or targeting magic-invited reviewer accounts.
 	 *
-	 * @param list<string>     $caps
-	 * @param string           $cap
-	 * @param int              $user_id
-	 * @param array<int,mixed> $args
-	 * @return list<string>
+	 * @param mixed $caps    list<string>
+	 * @param mixed $cap     the capability asked: null from a plugin that names none
+	 * @param mixed $user_id
+	 * @param mixed $args    array<int,mixed>
+	 * @return mixed
 	 */
-	public function filterMetaCap( array $caps, string $cap, int $user_id, array $args ): array {
+	public function filterMetaCap( $caps, $cap, $user_id = 0, $args = array() ) {
+		// Core reads no list as «nothing is required»: a guest never gets in through another filter's slip.
+		if ( ! is_array( $caps ) && self::isMagicReviewer( self::intVal( $user_id ) ) ) {
+			return array( 'do_not_allow' );
+		}
 		if ( ! in_array( $cap, array( 'edit_user', 'promote_user', 'delete_user' ), true ) ) {
 			return $caps;
 		}
-		$target_id = isset( $args[0] ) && is_numeric( $args[0] ) ? (int) $args[0] : 0;
-		if ( self::isMagicReviewer( $user_id ) || ( $target_id > 0 && self::isMagicReviewer( $target_id ) ) ) {
+		$target_id = is_array( $args ) && isset( $args[0] ) && is_numeric( $args[0] ) ? (int) $args[0] : 0;
+		if ( self::isMagicReviewer( self::intVal( $user_id ) ) || ( $target_id > 0 && self::isMagicReviewer( $target_id ) ) ) {
 			return array( 'do_not_allow' );
 		}
 		return $caps;
@@ -201,7 +206,7 @@ final class ReviewerInvite {
 		$label = trim( sanitize_text_field( self::str( $params['label'] ?? '' ) ) );
 		$label = '' !== $label ? mb_substr( $label, 0, 120 ) : ( '' !== $email ? $email : __( 'Reviewer', 'zero-lingua' ) );
 		$id    = 'i' . bin2hex( random_bytes( 8 ) );
-		$uid   = $this->provisionUser( $id, $label, $email );
+		$uid   = $this->provisionUser( $id, $label, $email, self::str( $this->registry->get( $languages[0] )['locale'] ?? '' ) );
 		if ( is_wp_error( $uid ) ) {
 			return $uid;
 		}
@@ -281,10 +286,10 @@ final class ReviewerInvite {
 		);
 	}
 
-	/** Front-end `template_redirect` listener redeeming `?zl_invite=...`. */
+	/** Front-end `wp` listener redeeming `?zl_invite=...`. */
 	public function handleRedeem(): void {
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- verified via SHA-256 token hash + expiry.
-		if ( ! isset( $_GET[ self::QUERY_PARAM ] ) ) {
+		if ( ! isset( $_GET[ self::QUERY_PARAM ] ) || is_admin() ) {
 			return;
 		}
 		if ( function_exists( 'nocache_headers' ) ) {
@@ -484,16 +489,20 @@ final class ReviewerInvite {
 	/**
 	 * Strip translation capabilities when a magic reviewer's invites are expired/revoked or target another language.
 	 *
-	 * @param array<string,bool> $allcaps
-	 * @param array<int,string>  $caps
-	 * @param array<int,mixed>   $args
-	 * @param mixed              $user
-	 * @return array<string,bool>
+	 * @param mixed $allcaps array<string,bool>
+	 * @param mixed $caps    array<int,string>
+	 * @param mixed $args    array<int,mixed>
+	 * @param mixed $user
+	 * @return mixed
 	 */
-	public function filterUserCaps( array $allcaps, array $caps, array $args, $user ): array {
-		$uid = is_object( $user ) && isset( $user->ID ) ? (int) $user->ID : self::intVal( $args[1] ?? 0 );
+	public function filterUserCaps( $allcaps, $caps, $args = array(), $user = null ) {
+		$args = is_array( $args ) ? $args : array();
+		$uid  = is_object( $user ) && isset( $user->ID ) ? (int) $user->ID : self::intVal( $args[1] ?? 0 );
 		if ( $uid <= 0 || ! self::isMagicReviewer( $uid ) ) {
 			return $allcaps;
+		}
+		if ( ! is_array( $allcaps ) || ! is_array( $caps ) ) {
+			return array(); // what is asked cannot be read: a guest gets nothing
 		}
 		$ai      = in_array( Authz::TRANSLATE_AI, $caps, true );
 		$allowed = $this->allowedLanguagesForUser( $uid, $ai );
@@ -763,7 +772,7 @@ final class ReviewerInvite {
 	}
 
 	/** @return int|\WP_Error */
-	private function provisionUser( string $id, string $label, string $email ) {
+	private function provisionUser( string $id, string $label, string $email, string $locale ) {
 		unset( $email );
 		if ( ! get_role( Authz::ROLE ) ) {
 			add_role( Authz::ROLE, 'Translation reviewer', array( 'read' => true, Authz::TRANSLATE => true ) );
@@ -776,6 +785,7 @@ final class ReviewerInvite {
 				'display_name'         => $label,
 				'role'                 => Authz::ROLE,
 				'show_admin_bar_front' => 'false',
+				'locale'               => $locale, // the bar in the language they review, as the page the link opens on
 			)
 		);
 		if ( is_wp_error( $uid ) || (int) $uid <= 0 ) {

@@ -202,6 +202,7 @@ final class Gates {
 		$this->media            = null;
 		$this->state->link_memo = array();
 		$this->forgetGateOptions( self::SLOT_HASHES_OPTION, self::LINK_HASHES_OPTION, self::MEDIA_HASHES_OPTION );
+		ServingPack::bump();
 	}
 
 	/** Forget the media gate after an image replacement is written or removed. */
@@ -209,6 +210,7 @@ final class Gates {
 		$this->syncBlog();
 		$this->media = null;
 		$this->forgetGateOptions( self::MEDIA_HASHES_OPTION );
+		ServingPack::bump();
 	}
 
 	private function forgetGateOptions( string ...$options ): void {
@@ -226,9 +228,9 @@ final class Gates {
 		}
 	}
 
-	/** True when this site has at least one translated image replacement. */
-	public function hasMedia(): bool {
-		return array() !== $this->mediaHashes();
+	/** True when this site (or $lang's fallback chain when given) has at least one translated image replacement. */
+	public function hasMedia( ?string $lang = null ): bool {
+		return array() !== $this->mediaHashes( $lang );
 	}
 
 	/**
@@ -236,8 +238,18 @@ final class Gates {
 	 *
 	 * @return array<string,true>
 	 */
-	public function mediaHashes(): array {
+	public function mediaHashes( ?string $lang = null ): array {
 		$this->syncBlog();
+		if ( null !== $lang && '' !== $lang && ! $this->gate_owed && ServingPack::coversChain( $lang ) ) {
+			$out = array();
+			foreach ( array_merge( array( $lang ), Registry::fallbacksFor( $lang ) ) as $code ) {
+				$pack = ServingPack::forLang( $code );
+				if ( null !== $pack && array() !== $pack['m'] ) {
+					$out += $pack['m'];
+				}
+			}
+			return $out;
+		}
 		if ( null !== $this->media ) {
 			return $this->media;
 		}
@@ -322,6 +334,21 @@ final class Gates {
 	 * @return array<int,string>
 	 */
 	public function linkVersions( string $hash, string $lang, bool $approved_only = true ): array {
+		if ( $approved_only && ! $this->gate_owed && '' !== $lang && ServingPack::coversChain( $lang ) ) {
+			$out = array();
+			foreach ( array_merge( array( $lang ), Registry::fallbacksFor( $lang ) ) as $code ) {
+				$pack = ServingPack::forLang( $code );
+				if ( null === $pack || ! isset( $pack['l'][ $hash ] ) ) {
+					continue;
+				}
+				foreach ( $pack['l'][ $hash ] as $mark => $url ) {
+					if ( ! isset( $out[ $mark ] ) ) {
+						$out[ $mark ] = $url;
+					}
+				}
+			}
+			return $out;
+		}
 		$out   = array();
 		$langs = $approved_only ? array_merge( array( $lang ), Registry::fallbacksFor( $lang ) ) : array( $lang );
 		foreach ( $langs as $code ) {

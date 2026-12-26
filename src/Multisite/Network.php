@@ -110,12 +110,6 @@ final class Network {
 		if ( class_exists( BricksComponents::class, false ) ) {
 			BricksComponents::forget();
 		}
-		if ( class_exists( \ZeroLingua\Store\Routes::class, false ) ) {
-			\ZeroLingua\Store\Routes::resetBumped();
-		}
-		if ( class_exists( \ZeroLingua\Store\TermRoutes::class, false ) ) {
-			\ZeroLingua\Store\TermRoutes::resetBumped();
-		}
 		if ( class_exists( \ZeroLingua\Frontend\DynamicFields::class, false ) ) {
 			\ZeroLingua\Frontend\DynamicFields::forgetConfiguration();
 		}
@@ -161,7 +155,7 @@ final class Network {
 		if ( ! is_dir( $dir ) ) {
 			return;
 		}
-		foreach ( array( '/*.l10n.php', '/*.tmp', '/catalog-*.json' ) as $pattern ) {
+		foreach ( array( '/*.l10n.php', '/serving-*.php', '/*.tmp', '/catalog-*.json' ) as $pattern ) {
 			foreach ( (array) glob( $dir . $pattern ) as $file ) {
 				if ( is_string( $file ) && is_file( $file ) ) {
 					function_exists( 'wp_delete_file' ) ? wp_delete_file( $file ) : unlink( $file ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink

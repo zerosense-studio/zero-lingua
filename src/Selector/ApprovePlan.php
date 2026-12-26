@@ -96,6 +96,7 @@ final class ApprovePlan {
 		} elseif ( array() !== $drafts && 'string' === $unit['kind'] && $this->heldAsString( (string) $unit['id'], $lang ) ) {
 			$held[ (string) $unit['id'] ] = true;
 		}
+		$unfit   = array() === $drafts ? array() : ( ( $this->page )( 'unfit|' . $lang, $unit['kind'], $drafts ) ?? array_fill_keys( $this->tm->writer()->unservable( $drafts, $lang ), true ) );
 		$allowed = array();
 		$slots   = array();
 		$refused = array();
@@ -104,16 +105,20 @@ final class ApprovePlan {
 				$refused[] = Refusal::make( $hash, 'string', $lang, 'approve_tier', $ident );
 			} elseif ( isset( $held[ $hash ] ) ) {
 				$refused[] = Refusal::make( $hash, 'string', $lang, 'held_source_words', $ident );
+			} elseif ( isset( $unfit[ $hash ] ) ) {
+				$refused[] = Refusal::make( $hash, 'string', $lang, 'marks_differ', $ident );
 			} else {
 				$allowed[] = $hash;
 			}
 		}
 		foreach ( $slot_drafts as [ $hash, $slot ] ) {
 			// A slot row is another translation OF THE SAME SOURCE HASH: the same tier.
-			if ( $this->authz->canApproveHash( $hash ) ) {
-				$slots[] = array( $hash, $slot );
-			} else {
+			if ( ! $this->authz->canApproveHash( $hash ) ) {
 				$refused[] = Refusal::make( $hash, 'string', $lang, 'approve_tier', $ident, $slot );
+			} elseif ( array() !== $this->tm->writer()->unservable( array( $hash ), $lang, $slot ) ) {
+				$refused[] = Refusal::make( $hash, 'string', $lang, 'marks_differ', $ident, $slot );
+			} else {
+				$slots[] = array( $hash, $slot );
 			}
 		}
 		// `auto`: which of the allowed are served already — the dry-run says them apart.

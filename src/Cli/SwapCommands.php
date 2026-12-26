@@ -105,7 +105,7 @@ final class SwapCommands {
 			\WP_CLI::error( sprintf( '%d text(s) have no %s text yet. Write them in --texts (the text in %s → the text in %s) and run again.', $plan['missing'], $plan['to'], $plan['from'], $plan['to'] ) );
 		}
 		if ( ! isset( $assoc['yes'] ) ) {
-			\WP_CLI::confirm( sprintf( '%s %d becomes %s and its %s text its %s translation. Go on?', $noun, $plan['id'], $plan['to'], $plan['from'], $plan['from'] ) );
+			Commands::confirm( sprintf( '%s %d becomes %s and its %s text its %s translation. Go on?', $noun, $plan['id'], $plan['to'], $plan['from'], $plan['from'] ) );
 		}
 		$result = $this->swap->apply( $plan );
 		if ( ! $result['ok'] ) {
@@ -142,7 +142,7 @@ final class SwapCommands {
 			\WP_CLI::error( '--run takes the 12-character run id that swap printed.' );
 		}
 		if ( ! isset( $assoc['yes'] ) ) {
-			\WP_CLI::confirm( sprintf( 'Put back everything run %s wrote?', $run ) );
+			Commands::confirm( sprintf( 'Put back everything run %s wrote?', $run ) );
 		}
 		$result = $this->swap->undo( $run );
 		if ( ! $result['ok'] ) {

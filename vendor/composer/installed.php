@@ -1,9 +1,9 @@
 <?php return array(
     'root' => array(
         'name' => 'zerosense/zero-lingua',
-        'pretty_version' => 'dev-main',
-        'version' => 'dev-main',
-        'reference' => '3f3dca59fbbf51d0524801a3c9075b1cc7dd1b91',
+        'pretty_version' => 'dev-t3/beta4-publicar',
+        'version' => 'dev-t3/beta4-publicar',
+        'reference' => '5533a495a94078cbb5eb55f6df7ae9be6037ba90',
         'type' => 'wordpress-plugin',
         'install_path' => __DIR__ . '/../../',
         'aliases' => array(),
@@ -11,9 +11,9 @@
     ),
     'versions' => array(
         'zerosense/zero-lingua' => array(
-            'pretty_version' => 'dev-main',
-            'version' => 'dev-main',
-            'reference' => '3f3dca59fbbf51d0524801a3c9075b1cc7dd1b91',
+            'pretty_version' => 'dev-t3/beta4-publicar',
+            'version' => 'dev-t3/beta4-publicar',
+            'reference' => '5533a495a94078cbb5eb55f6df7ae9be6037ba90',
             'type' => 'wordpress-plugin',
             'install_path' => __DIR__ . '/../../',
             'aliases' => array(),

@@ -22,6 +22,9 @@ final class TextCorrections {
 	public const KIND_GETTEXT = 'gettext';
 	public const KIND_GROUP   = 'group';
 
+	/** The group of the site's date and time formats, as WPML names it (Frontend\SiteFormats). */
+	public const FORMATS = 'Formats';
+
 	/** The review states a correction is written in. */
 	public const REVIEWS = array( TranslationMemory::REVIEW_APPROVED, TranslationMemory::REVIEW_DRAFT );
 
@@ -113,12 +116,22 @@ final class TextCorrections {
 
 	// ------------------------------------------------------------------ groups ==
 
+	/**
+	 * What $source is, registered under $group: a dotted date format («d.m.Y») is no language, and still each language writes its own.
+	 *
+	 * @return array{skeleton:string,placeholders:array<int,string>,hash:string}|null
+	 */
+	public static function groupUnit( Extractor $extractor, string $group, string $source ): ?array {
+		return $extractor->unit( $source )
+			?? ( self::FORMATS === $group && '' !== trim( $source ) ? array( 'skeleton' => $source, 'placeholders' => array(), 'hash' => ( new Hasher() )->hash( $source ) ) : null );
+	}
+
 	/** Translate $source, registered under $group, into $lang — the default language included. */
 	public function setGroup( string $group, string $source, string $lang, string $text, string $review = TranslationMemory::REVIEW_APPROVED, string $origin = TranslationMemory::ORIGIN_HUMAN ): ?string {
 		if ( '' === $group ) {
 			return 'No group given: without one, translate the string like any other.';
 		}
-		$unit = $this->extractor->unit( $source );
+		$unit = self::groupUnit( $this->extractor, $group, $source );
 		if ( null === $unit ) {
 			return 'Not language: zero_lingua_text() serves this value as written and never registers it.';
 		}
@@ -152,7 +165,7 @@ final class TextCorrections {
 	 * @return array<string,array{text:string,origin:string,review:string,locked:bool,updated_at:string}>
 	 */
 	public function group( string $group, string $source ): array {
-		$unit = $this->extractor->unit( $source );
+		$unit = self::groupUnit( $this->extractor, $group, $source );
 		if ( null === $unit || '' === $group ) {
 			return array();
 		}
@@ -162,7 +175,7 @@ final class TextCorrections {
 
 	/** Remove $lang's translation of $source under $group. True when a row or a gate entry went. */
 	public function deleteGroup( string $group, string $source, string $lang ): bool {
-		$unit = $this->extractor->unit( $source );
+		$unit = self::groupUnit( $this->extractor, $group, $source );
 		if ( null === $unit || '' === $group ) {
 			return false;
 		}

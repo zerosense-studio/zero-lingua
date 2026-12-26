@@ -59,15 +59,17 @@ final class SearchSize {
 
 	/** Does this language ('' the default's source) hold more text than a search may read? */
 	public static function over( string $lang ): bool {
-		return in_array( $lang, self::overLanguages(), true );
+		return array() !== self::overLanguages( $lang );
 	}
 
 	/** @return string[] the languages ('' the default's source) past the limit, from the stored figure */
-	public static function overLanguages(): array {
+	public static function overLanguages( ?string $only = null ): array {
 		if ( function_exists( 'wp_load_alloptions' ) && ! isset( $GLOBALS['__zl_test_options'] ) && ! array_key_exists( Persisted::SEARCH_SIZE, wp_load_alloptions() ) ) {
 			return array();
 		}
 		$sizes = get_option( Persisted::SEARCH_SIZE, array() );
-		return is_array( $sizes ) ? array_map( 'strval', array_keys( array_filter( $sizes, static fn( $bytes, $lang ): bool => (int) $bytes > self::limit( (string) $lang ), ARRAY_FILTER_USE_BOTH ) ) ) : array();
+		return ! is_array( $sizes ) ? array() : ( null !== $only
+			? ( isset( $sizes[ $only ] ) && (int) $sizes[ $only ] > self::limit( $only ) ? array( $only ) : array() )
+			: array_map( 'strval', array_keys( array_filter( $sizes, static fn( $bytes, $lang ): bool => (int) $bytes > self::limit( (string) $lang ), ARRAY_FILTER_USE_BOTH ) ) ) );
 	}
 }

@@ -77,11 +77,12 @@ final class SearchIndexStore {
 	}
 
 	/**
-	 * Next batch of published, non-password-protected searchable post IDs after `$after_id`.
+	 * Next batch of published, non-password-protected searchable post IDs after `$after_id`;
+	 * null when the database did not answer, which is not the end of the list.
 	 *
-	 * @return int[]
+	 * @return int[]|null
 	 */
-	public static function postBatch( int $after_id, int $limit = 200 ): array {
+	public static function postBatch( int $after_id, int $limit = 200 ): ?array {
 		global $wpdb;
 		$types = self::searchableTypes();
 		if ( array() === $types ) {
@@ -99,14 +100,18 @@ final class SearchIndexStore {
 			'SELECT DISTINCT sp.post_id FROM ' . Schema::stringPost() . " sp JOIN {$wpdb->posts} p ON p.ID = sp.post_id WHERE sp.post_id > %d AND p.post_status = 'publish' AND p.post_password = ''{$type_sql} ORDER BY sp.post_id ASC LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- our table and dynamic IN list
 			...$prep_args
 		);
-		return array_values( array_filter( array_map( 'intval', (array) $wpdb->get_col( $sql ) ), static fn( int $id ): bool => $id > 0 ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared
+		$ids = (array) $wpdb->get_col( $sql ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared
+		return MemoryState::readFailed() ? null : array_values( array_filter( array_map( 'intval', $ids ), static fn( int $id ): bool => $id > 0 ) );
 	}
 
 	/**
+	 * Rows written, or null when a read failed: a post nobody could read is neither unpublished
+	 * nor empty, so nothing of it is dropped and the caller comes back later.
+	 *
 	 * @param int[]    $post_ids
 	 * @param string[] $langs
 	 */
-	public static function indexBatch( array $post_ids, array $langs ): int {
+	public static function indexBatch( array $post_ids, array $langs ): ?int {
 		$ids = MemoryState::cleanIds( $post_ids );
 		if ( array() === $ids || array() === $langs ) {
 			return 0;
@@ -128,7 +133,11 @@ final class SearchIndexStore {
 			"SELECT ID FROM {$wpdb->posts} WHERE ID IN ({$id_in}) AND post_status = 'publish' AND post_password = ''{$type_sql}", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
 			...$elig_args
 		);
-		$allowed = array_values( array_intersect( $ids, array_map( 'intval', (array) $wpdb->get_col( $elig_sql ) ) ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared
+		$public = (array) $wpdb->get_col( $elig_sql ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared
+		if ( MemoryState::readFailed() ) {
+			return null;
+		}
+		$allowed = array_values( array_intersect( $ids, array_map( 'intval', $public ) ) );
 		$blocked = array_values( array_diff( $ids, $allowed ) );
 		if ( array() !== $blocked ) {
 			self::dropPosts( $blocked );
@@ -140,6 +149,9 @@ final class SearchIndexStore {
 		$written = 0;
 		foreach ( array_values( array_unique( array_map( 'strval', $langs ) ) ) as $lang ) {
 			$by_post = '' === $lang ? self::sourceTextsByPost( $allowed ) : SearchClause::servedTextsForPosts( $allowed, $lang );
+			if ( MemoryState::readFailed() ) {
+				return null;
+			}
 			$rows    = array();
 			$args    = array();
 			$bytes   = 0;

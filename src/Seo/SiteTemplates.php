@@ -64,7 +64,9 @@ final class SiteTemplates {
 		if ( ! $this->active ) {
 			return;
 		}
-		add_action( 'admin_init', array( $this, 'collect' ) );
+		if ( ! wp_doing_ajax() ) {
+			add_action( 'admin_init', array( $this, 'collect' ) );
+		}
 		add_action( 'update_option_' . GlobalTemplates::OPTION, array( $this, 'collect' ) );
 	}
 

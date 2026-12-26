@@ -12,6 +12,7 @@ namespace ZeroLingua\RestApi;
 
 use ZeroLingua\Core\Hooks;
 use ZeroLingua\Core\RequestText;
+use ZeroLingua\Core\Retry;
 use ZeroLingua\Routing\RoutesCollector;
 use ZeroLingua\Routing\TermRoutesCollector;
 use ZeroLingua\Security\Authz;
@@ -73,6 +74,7 @@ final class PanelSlugRoutes {
 			if ( ! $term instanceof \WP_Term ) {
 				return rest_ensure_response( array( 'error' => __( 'Term not found', 'zero-lingua' ) ) );
 			}
+			Retry::open( Retry::TERM, (string) $id );
 			$this->applyOverride( $slug, $lang, get_term_meta( $id, TermRoutesCollector::OVERRIDES_META, true ), function ( $overrides ) use ( $id ) {
 				empty( $overrides ) ? delete_term_meta( $id, TermRoutesCollector::OVERRIDES_META ) : update_term_meta( $id, TermRoutesCollector::OVERRIDES_META, $overrides );
 			} );
@@ -96,17 +98,12 @@ final class PanelSlugRoutes {
 		if ( RoutesCollector::isFrontPage( $id ) ) {
 			return rest_ensure_response( array( 'error' => __( 'The front page has no slug — it serves at the language root.', 'zero-lingua' ) ) );
 		}
+		Retry::open( Retry::POST, (string) $id );
 		$this->applyOverride( $slug, $lang, get_post_meta( $id, RoutesCollector::OVERRIDES_META, true ), function ( $overrides ) use ( $id ) {
 			empty( $overrides ) ? delete_post_meta( $id, RoutesCollector::OVERRIDES_META ) : update_post_meta( $id, RoutesCollector::OVERRIDES_META, $overrides );
 		} );
 		$this->routes->onSave( $id, $post );
-		if ( is_post_type_hierarchical( $post->post_type ) && function_exists( 'get_pages' ) ) {
-			foreach ( get_pages( array( 'child_of' => $id, 'post_type' => $post->post_type, 'post_status' => array( 'publish', 'draft', 'pending', 'future', 'private' ) ) ) ?: array() as $child ) {
-				if ( $child instanceof \WP_Post ) {
-					$this->routes->onSave( $child->ID, $child );
-				}
-			}
-		}
+		$this->routes->onSaveBelow( $id );
 		Hooks::action( 'zero_lingua/routes_changed' );
 		return rest_ensure_response(
 			array(

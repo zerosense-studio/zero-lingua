@@ -70,24 +70,28 @@ final class LinkLocalizer {
 		$code     = is_scalar( $raw_code ) ? (string) $raw_code : '';
 		$current = function_exists( 'get_queried_object_id' ) && function_exists( 'is_singular' ) && ( is_singular() || ( function_exists( 'is_home' ) && is_home() ) ) ? (int) get_queried_object_id() : 0;
 		$this->routes->preload( $code, $current );
-		$this->availability?->preload();
+		if ( null !== $this->availability && $this->availability->restricts() ) {
+			$this->availability->preload();
+		}
 		// PAST Routes::PRELOAD_CAP the preload holds only a slice, so the posts each query
 		// hands back are primed in one statement per query (Routes::primeMissing()) instead
 		// of one read per linked post. A post linked only from content keeps its own read.
+		$truncated = $this->routes->truncated( $code );
+		if ( ( ! $truncated || $this->priming ) && $this->expecting ) {
+			return;
+		}
 		$shop    = ListingPage::ofArchive( 'product' );
 		$queried = (array) ( $GLOBALS['wp_query']->posts ?? array() );
 		if ( $shop > 0 ) {
 			$queried[] = $shop;
 		}
-		if ( $this->routes->truncated( $code ) && ! $this->priming ) {
+		if ( $truncated && ! $this->priming ) {
 			$this->priming = true;
 			$this->primeListed( $queried );
 			add_filter( 'the_posts', array( $this, 'primeListed' ), PHP_INT_MAX );
 		}
-		// Term routes are NOT warmed here (TermRoutes::pathFor() preloads on first miss; most
-		// translated pages render no term link). Only the queried posts are noted, for no
-		// query, so a miss past the term cap asks all their terms at once
-		// (TermRoutes::expectPosts()).
+		// Term routes are NOT warmed here (TermRoutes::pathFor() preloads on first miss). Only
+		// queried posts are noted, for no query, so a miss past the cap asks all their terms at once.
 		if ( ! $this->expecting ) {
 			$this->expecting = true;
 			$this->expectTerms( $queried );
@@ -112,8 +116,10 @@ final class LinkLocalizer {
 		if ( is_array( $posts ) && array() !== $posts ) {
 			$ids = array_map( static fn( $post ): int => $post instanceof \WP_Post ? (int) $post->ID : ( is_numeric( $post ) ? (int) $post : 0 ), $posts );
 			$this->term_routes->expectPosts( $ids );
-			$this->availability?->prime( PostAbsent::POST, $ids );
-			$this->listed = array_slice( array_merge( $this->listed, $ids ), 0, Routes::PRELOAD_CAP );
+			if ( null !== $this->availability && $this->availability->restricts() ) {
+				$this->availability->prime( PostAbsent::POST, $ids );
+				$this->listed = array_slice( array_merge( $this->listed, $ids ), 0, Routes::PRELOAD_CAP );
+			}
 		}
 		return $posts;
 	}
@@ -202,7 +208,7 @@ final class LinkLocalizer {
 		if ( null !== $away ) {
 			return $away;
 		}
-		$host = HostMap::hostFor( $code );
+		$host = HostMap::hasAny() ? HostMap::hostFor( $code ) : null;
 		$home = HomeUrl::root();
 		if ( null !== $host ) {
 			if ( HostMap::authorityOfUrl( $url ) === $host && HostMap::authorityOfUrl( $home ) !== $host ) {
@@ -213,9 +219,11 @@ final class LinkLocalizer {
 		// Re-entry guard at a segment boundary: a permalink fed back through the filter
 		// must not collect a second prefix via forPost()'s rebase branch.
 		$prefix = Registry::prefixOf( $lang );
-		if ( '' !== $prefix && str_starts_with( $url, $home )
-			&& str_starts_with( trim( substr( $url, strlen( $home ) ), '/' ) . '/', $prefix . '/' ) ) {
-			return $url;
+		if ( '' !== $prefix && str_starts_with( $url, $home ) ) {
+			$rest = ltrim( substr( $url, strlen( $home ) ), '/' );
+			if ( $rest === $prefix || str_starts_with( $rest, $prefix . '/' ) ) {
+				return $url;
+			}
 		}
 		return $this->urls->forPost( $post_id, $lang, $url );
 	}
@@ -232,17 +240,11 @@ final class LinkLocalizer {
 		if ( self::$suspended > 0 || ! $this->context->localizingLinks() || ! is_string( $url ) ) {
 			return $url;
 		}
-		$lang   = (array) $this->context->current();
-		$code   = is_scalar( $lang['code'] ?? null ) ? (string) $lang['code'] : '';
-		$host   = HostMap::hostFor( $code );
-		$prefix = Registry::prefixOf( $lang );
-		$home   = HomeUrl::root();
-		if ( ( null === $host && '' === $prefix ) || ! str_starts_with( $url, $home ) ) {
+		$lang = (array) $this->context->current();
+		$code = is_scalar( $lang['code'] ?? null ) ? (string) $lang['code'] : '';
+		$rel  = $this->relativeToLocalize( $url, $lang, $code );
+		if ( null === $rel ) {
 			return $url;
-		}
-		$rel = trim( substr( $url, strlen( $home ) ), '/' );
-		if ( null !== $host ? ( HostMap::authorityOfUrl( $url ) === $host && HostMap::authorityOfUrl( $home ) !== $host ) : str_starts_with( $rel . '/', $prefix . '/' ) ) {
-			return $url; // already localized (defensive: filter ran twice)
 		}
 		if ( $term instanceof \WP_Term && array() !== $this->listed && $this->availability?->restricts() ) {
 			$this->availability->prime( PostAbsent::TERM, array_merge( TermRoutes::termsOf( $this->listed ), array( (int) $term->term_id ) ) );
@@ -327,18 +329,24 @@ final class LinkLocalizer {
 		if ( self::$suspended > 0 || ! $this->context->localizingLinks() || ! is_string( $url ) ) {
 			return $url;
 		}
-		$lang   = (array) $this->context->current();
-		$code   = is_scalar( $lang['code'] ?? null ) ? (string) $lang['code'] : '';
-		$host   = HostMap::hostFor( $code );
+		$lang = (array) $this->context->current();
+		$code = is_scalar( $lang['code'] ?? null ) ? (string) $lang['code'] : '';
+		$rel  = $this->relativeToLocalize( $url, $lang, $code );
+		return null === $rel ? $url : $this->urls->forArchive( $rel, $lang, $kinds );
+	}
+
+	/** @param array<string,mixed> $lang */
+	private function relativeToLocalize( string $url, array $lang, string $code ): ?string {
+		$host   = HostMap::hasAny() ? HostMap::hostFor( $code ) : null;
 		$prefix = Registry::prefixOf( $lang );
 		$home   = HomeUrl::root();
 		if ( ( null === $host && '' === $prefix ) || ! str_starts_with( $url, $home ) ) {
-			return $url;
+			return null;
 		}
 		$rel = trim( substr( $url, strlen( $home ) ), '/' );
-		if ( null !== $host ? ( HostMap::authorityOfUrl( $url ) === $host && HostMap::authorityOfUrl( $home ) !== $host ) : str_starts_with( $rel . '/', $prefix . '/' ) ) {
-			return $url;
+		if ( null !== $host ? ( HostMap::authorityOfUrl( $url ) === $host && HostMap::authorityOfUrl( $home ) !== $host ) : ( $rel === $prefix || str_starts_with( $rel, $prefix . '/' ) ) ) {
+			return null;
 		}
-		return $this->urls->forArchive( $rel, $lang, $kinds );
+		return $rel;
 	}
 }

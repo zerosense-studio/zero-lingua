@@ -15,6 +15,12 @@ use ZeroLingua\Translate\Resolver;
 
 final class WordPressHtmlSanitizer implements HtmlSanitizer {
 
+	/** @var array<string,array<string,mixed>>|null Cached base allowed-HTML map when unfiltered. */
+	private ?array $allowed_base = null;
+
+	/** @var array<string,array<string,mixed>>|null Cached allowed-HTML map with translate allowed. */
+	private ?array $allowed_translate = null;
+
 	public function sanitizeHtml( string $html ): string {
 		if ( ! function_exists( 'wp_kses' ) ) {
 			return $html;
@@ -22,17 +28,39 @@ final class WordPressHtmlSanitizer implements HtmlSanitizer {
 		if ( Resolver::nothingForKses( $html ) ) {
 			return $html;
 		}
+		$no_filters = empty( $GLOBALS['wp_filter']['wp_kses_allowed_html'] )
+			&& empty( $GLOBALS['wp_filter']['zero_lingua/translation_allowed_html'] );
+		if ( $no_filters ) {
+			if ( null === $this->allowed_base ) {
+				$this->allowed_base = self::filterAllowed( wp_kses_allowed_html( 'post' ) );
+			}
+			if ( ! \ZeroLingua\Translate\NoTranslate::mentioned( $html ) ) {
+				return wp_kses( $html, $this->allowed_base );
+			}
+			if ( null === $this->allowed_translate ) {
+				$this->allowed_translate = self::filterAllowed( Resolver::allowedFor( 'translate="no"', $this->allowed_base ) );
+			}
+			return wp_kses( $html, $this->allowed_translate );
+		}
 		$default = wp_kses_allowed_html( 'post' );
 		$allowed = Hooks::filter( 'zero_lingua/translation_allowed_html', $default );
 		/** @var array<string,mixed> $map */
-		$map      = is_array( $allowed ) ? $allowed : $default;
+		$map = is_array( $allowed ) ? $allowed : $default;
+		return wp_kses( $html, self::filterAllowed( Resolver::allowedFor( $html, $map ) ) );
+	}
+
+	/**
+	 * @param array<string,mixed> $allowed
+	 * @return array<string,array<string,mixed>>
+	 */
+	private static function filterAllowed( array $allowed ): array {
 		$filtered = array();
-		foreach ( Resolver::allowedFor( $html, $map ) as $tag => $attrs ) {
+		foreach ( $allowed as $tag => $attrs ) {
 			if ( is_array( $attrs ) || true === $attrs ) {
 				$filtered[ $tag ] = is_array( $attrs ) ? $attrs : array();
 			}
 		}
-		return wp_kses( $html, $filtered );
+		return $filtered;
 	}
 
 	public function stripAllTags( string $text ): string {

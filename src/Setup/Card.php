@@ -207,7 +207,7 @@ final class Card {
 					. '<div class="zlsetup__keys"' . ( $pro ? '' : ' hidden' ) . '>'
 						. '<div class="zlsetup__keys-row">'
 							. '<label>' . esc_html__( 'Provider', 'zero-lingua' ) . ' <select name="provider">' . $providers . '</select></label>'
-							. '<div class="zlsetup__key-wrap"' . ( $is_wp ? ' hidden' : '' ) . '><label>' . esc_html__( 'API key', 'zero-lingua' ) . ' <input type="password" name="key" autocomplete="off" placeholder="sk-..."></label></div>'
+							. '<div class="zlsetup__key-wrap"' . ( $is_wp ? ' hidden' : '' ) . '><label>' . esc_html__( 'API key', 'zero-lingua' ) . ' <input type="password" name="key" autocomplete="off" placeholder="' . esc_attr( 'gemini' === $selected_provider ? 'AIza...' : ( 'deepl' === $selected_provider ? 'xxxxxxxx-xxxx-...:fx' : ( 'openai' === $selected_provider ? 'sk-...' : 'sk-ant-...' ) ) ) . '"></label></div>'
 						. '</div>'
 						. ( $wp_ready ? '<p class="zlsetup__hint zlsetup__wpai"' . ( $is_wp ? '' : ' hidden' ) . '>' . esc_html( $wp_note ) . '</p>' : '' )
 						. '<p class="zlsetup__hint">' . esc_html__( 'Stored on your site only. You can leave it empty and add it later.', 'zero-lingua' ) . '</p>'

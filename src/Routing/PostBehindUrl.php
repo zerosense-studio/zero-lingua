@@ -88,7 +88,8 @@ final class PostBehindUrl {
 			$rest = trim( substr( $path, strlen( $prefix ) ), '/' );
 		}
 		// The post a visitor gets there (Router::firstViewable()); else the lowest, a draft.
-		$ids = $this->routes->resolveRanked( $lang, array( $rest ) )[0] ?? array();
+		// Empty path skips the route table: static front pages store `''`, which would shadow `/?page_id=N`.
+		$ids = '' !== $rest ? ( $this->routes->resolveRanked( $lang, array( $rest ) )[0] ?? array() ) : array();
 		if ( array() !== $ids ) {
 			// One post on the path is the answer as it stands; only twins are judged, so a
 			// page of links costs no post read per link.
@@ -98,7 +99,9 @@ final class PostBehindUrl {
 		// URL (independent of whether HomeUrl is armed) and the SOURCE path, bases
 		// reversed (see the class note).
 		$source = '' !== $rest ? $this->bases->sourceBase( $lang, $rest ) : '';
-		return $this->urlToPostId( '' !== $source ? $home . $source . '/' : $home );
+		$query  = (string) wp_parse_url( $url, PHP_URL_QUERY );
+		$target = '' !== $source ? $home . $source . '/' : $home;
+		return $this->urlToPostId( '' !== $query ? $target . '?' . $query : $target );
 	}
 
 	private function urlToPostId( string $url ): int {

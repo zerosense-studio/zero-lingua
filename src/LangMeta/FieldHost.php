@@ -87,12 +87,13 @@ final class FieldHost {
 	/**
 	 * Append inline language versions inside `.rwmb-input`, right before its closing `</div>`.
 	 *
-	 * @param string              $end_html
-	 * @param array<string,mixed> $field
-	 * @param mixed               $meta
+	 * @param mixed $end_html
+	 * @param mixed $field array<string,mixed>
+	 * @param mixed $meta
+	 * @return mixed
 	 */
-	public function onMbEndHtml( string $end_html, array $field, $meta = null ): string {
-		if ( null === $this->render_inline || array() === $this->mb_stack ) {
+	public function onMbEndHtml( $end_html, $field = array(), $meta = null ) {
+		if ( ! is_string( $end_html ) || ! is_array( $field ) || null === $this->render_inline || array() === $this->mb_stack ) {
 			return $end_html;
 		}
 		$frame = end( $this->mb_stack );

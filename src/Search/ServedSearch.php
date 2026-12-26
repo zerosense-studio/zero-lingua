@@ -107,18 +107,18 @@ final class ServedSearch {
 					$parts[ $column ] = $part;
 				}
 			}
-			$extra = match ( true ) {
-				array() === $parts    => '',
-				'' === $lang && $over => isset( $parts['post_content'] ) ? SearchClause::fulltext( '', $term ) : '',
-				'' === $lang          => isset( $parts['post_content'] ) ? SearchClause::source( $like ) : '',
-				$over                 => isset( $parts['post_content'] ) ? SearchClause::fulltext( $lang, $term ) : SearchClause::served( $lang, $like, array_keys( $parts ) ),
-				default               => SearchClause::served( $lang, $like, array_keys( $parts ) ),
+			$whole  = isset( $parts['post_content'] );
+			$many   = SearchSize::over( '' );
+			$source = $whole && ( ! $many || FulltextIndex::ready( '' ) ) ? ( $many ? SearchClause::fulltext( '', $term ) : SearchClause::source( $like ) ) : '';
+			$extra  = match ( true ) {
+				array() === $parts => array(),
+				'' === $lang       => array( $source ),
+				default            => array( $over && $whole ? SearchClause::fulltext( $lang, $term ) : SearchClause::served( $lang, $like, array_keys( $parts ) ), SearchClause::kept( $source ) ),
 			};
-			if ( '' !== $extra ) {
-				$first = reset( $parts );
-				if ( is_string( $first ) ) {
-					$search = str_replace( $first, "({$first} OR {$extra})", $search ); // core's atom intact inside, for whoever rewrites it later
-				}
+			$extra  = implode( ' OR ', array_filter( $extra ) );
+			$first  = reset( $parts );
+			if ( '' !== $extra && is_string( $first ) ) {
+				$search = str_replace( $first, "({$first} OR {$extra})", $search ); // core's atom intact inside, for whoever rewrites it later
 			}
 		}
 		return $search;
@@ -148,7 +148,7 @@ final class ServedSearch {
 		}
 		foreach ( array_unique( $likes ) as $like ) {
 			$title   = (string) $wpdb->prepare( "{$wpdb->posts}.post_title LIKE %s", $like );
-			$orderby = str_replace( $title, "({$title} OR " . SearchClause::served( $lang, $like, array( 'post_title' ) ) . ')', $orderby );
+			$orderby = str_contains( $orderby, $title ) ? str_replace( $title, "({$title} OR " . SearchClause::served( $lang, $like, array( 'post_title' ) ) . ')', $orderby ) : $orderby;
 		}
 		return $orderby;
 	}

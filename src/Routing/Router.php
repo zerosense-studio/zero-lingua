@@ -203,16 +203,19 @@ final class Router {
 		}
 		if ( null !== $lang_host ) {
 			$localized = LocalizedUrl::withPrefix( $this->context->current(), '' );
-			$query     = (string) wp_parse_url( $redirect_url, PHP_URL_QUERY );
-			return '' !== $query ? $localized . '?' . $query : $localized;
+		} else {
+			$prefix = explode( '/', trim( HomeUrl::relativeTo( $origin, $home_path ), '/' ) )[0] ?? '';
+			if ( '' === $prefix ) {
+				return $redirect_url;
+			}
+			$localized = HostMap::canonicalRoot() . $prefix . '/';
 		}
-		$prefix = explode( '/', trim( HomeUrl::relativeTo( $origin, $home_path ), '/' ) )[0] ?? '';
-		if ( '' === $prefix ) {
-			return $redirect_url;
-		}
-		$localized = HostMap::canonicalRoot() . $prefix . '/';
-		$query     = (string) wp_parse_url( $redirect_url, PHP_URL_QUERY );
-		return '' !== $query ? $localized . '?' . $query : $localized;
+		return self::withQuery( $localized, $redirect_url );
+	}
+
+	private static function withQuery( string $target, string $uri ): string {
+		$query = (string) wp_parse_url( $uri, PHP_URL_QUERY );
+		return '' !== $query ? $target . '?' . $query : $target;
 	}
 
 	/**
@@ -397,7 +400,6 @@ final class Router {
 			$cand     = $this->registry->byPrefix( $segments[0] );
 			$tail     = implode( '/', array_slice( $segments, 1 ) );
 			if ( $cand && ! empty( $cand['enabled'] ) && Registry::prefixOf( $cand ) === $segments[0] && ! self::isRestRequest( $tail ) ) {
-				$query     = (string) wp_parse_url( $uri, PHP_URL_QUERY );
 				$file_tail = '' !== $tail && str_contains( basename( $tail ), '.' ) && ! self::dottedPermalinks();
 				$cand_code = self::langCode( $cand );
 				$host_code = self::langCode( $host_lang );
@@ -405,15 +407,15 @@ final class Router {
 					$mapped = HostMap::hostFor( $host_code );
 					if ( null !== $mapped ) {
 						$slash  = ! $file_tail || $had_slash ? '/' : '';
-						$target = HostMap::replaceHost( HomeUrl::root(), $mapped ) . ( '' !== $tail ? $tail . $slash : '' );
-						return RouteResolution::redirect( '' !== $query ? $target . '?' . $query : $target, 'canonical-language-host', self::redirectStatus() );
+						$target = HostMap::rootFor( $mapped ) . ( '' !== $tail ? $tail . $slash : '' );
+						return RouteResolution::redirect( self::withQuery( $target, $uri ), 'canonical-language-host', self::redirectStatus() );
 					}
 				} elseif ( empty( $host_lang['default'] ) && $cand_code !== $host_code && ( ! empty( $cand['live'] ) || ( ! empty( $cand['default'] ) && ( $this->registry->defaultPrefixed() || null !== HostMap::hostFor( $cand_code ) ) ) ) ) {
 					$target = LocalizedUrl::withPrefix( $cand, $tail );
 					if ( $file_tail && ! $had_slash ) {
 						$target = rtrim( $target, '/' );
 					}
-					return RouteResolution::redirect( '' !== $query ? $target . '?' . $query : $target, 'canonical-language-host', self::redirectStatus() );
+					return RouteResolution::redirect( self::withQuery( $target, $uri ), 'canonical-language-host', self::redirectStatus() );
 				}
 			}
 		}
@@ -432,11 +434,7 @@ final class Router {
 				if ( $segments[0] !== $canonical_prefix ) {
 					$segments[0] = $canonical_prefix;
 					$target      = HostMap::canonicalRoot() . implode( '/', $segments );
-					$query       = (string) wp_parse_url( $uri, PHP_URL_QUERY );
-					if ( '' !== $query ) {
-						$target .= '?' . $query;
-					}
-					return RouteResolution::redirect( $target, 'canonical-prefix-casing', self::redirectStatus() );
+					return RouteResolution::redirect( self::withQuery( $target, $uri ), 'canonical-prefix-casing', self::redirectStatus() );
 				}
 				array_shift( $segments );
 				$lang = $cand;
@@ -444,13 +442,9 @@ final class Router {
 				if ( ! self::isRestRequest( $rest ) ) {
 					$mapped = HostMap::hostFor( self::langCode( $cand ) );
 					if ( null !== $mapped ) {
-						$base   = HostMap::replaceHost( HomeUrl::root(), $mapped );
+						$base   = HostMap::rootFor( $mapped );
 						$target = '' === $rest ? $base : $base . $rest . ( $had_slash ? '/' : '' );
-						$query  = (string) wp_parse_url( $uri, PHP_URL_QUERY );
-						if ( '' !== $query ) {
-							$target .= '?' . $query;
-						}
-						return RouteResolution::redirect( $target, 'canonical-language-host', self::redirectStatus() );
+						return RouteResolution::redirect( self::withQuery( $target, $uri ), 'canonical-language-host', self::redirectStatus() );
 					}
 				}
 			}
@@ -552,8 +546,7 @@ final class Router {
 			// fact.
 			$retired = $dotted ? null : ( $this->retiredTarget( $lang, $rest ) ?? $this->retiredTermTarget( $lang, $rest ) );
 			if ( null !== $retired ) {
-				$query = (string) wp_parse_url( $uri, PHP_URL_QUERY );
-				return RouteResolution::redirect( '' !== $query ? $retired . '?' . $query : $retired, 'retired-slug', self::redirectStatus() );
+				return RouteResolution::redirect( self::withQuery( $retired, $uri ), 'retired-slug', self::redirectStatus() );
 			}
 			// Generic base reverse-map for archives: sourceBase() walks EVERY base, undoing
 			// LinkLocalizer::localizeArchive; content-tailed paths match forwards in
@@ -814,13 +807,18 @@ final class Router {
 		return '/' . ltrim( (string) preg_replace( '#/+#', '/', $new ), '/' );
 	}
 
+	/** @var array<string,array<int,array{0:string,1:string}>> per-instance localizedTaxonomyBases() memo. */
+	private array $tax_bases_memo = array();
+
 	/** REST route addressed by $uri itself (lowercase, unslashed), '' for unnamed REST_REQUEST, or null. */
 	private static function restRouteOf( string $uri, string $path ): ?string {
-		parse_str( (string) wp_parse_url( $uri, PHP_URL_QUERY ), $args );
-		if ( isset( $args['rest_route'] ) ) {
-			return is_string( $args['rest_route'] ) ? strtolower( trim( $args['rest_route'], '/' ) ) : '';
+		if ( str_contains( $uri, 'rest_route' ) ) {
+			parse_str( (string) wp_parse_url( $uri, PHP_URL_QUERY ), $args );
+			if ( isset( $args['rest_route'] ) ) {
+				return is_string( $args['rest_route'] ) ? strtolower( trim( $args['rest_route'], '/' ) ) : '';
+			}
 		}
-		$has_host = '' !== (string) wp_parse_url( $uri, PHP_URL_HOST );
+		$has_host = ( str_starts_with( $uri, '//' ) || ! str_starts_with( $uri, '/' ) ) && '' !== (string) wp_parse_url( $uri, PHP_URL_HOST );
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput -- read-only routing test.
 		if ( ! $has_host && isset( $_GET['rest_route'] ) ) {
 			// phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput -- read-only routing test.
@@ -1052,9 +1050,14 @@ final class Router {
 	 * @return array<int,array{0:string,1:string}> [ source base, localized base ]
 	 */
 	private function localizedTaxonomyBases( string $lang ): array {
+		$taxes = array_keys( get_taxonomies( array( 'public' => true ) ) );
+		$key   = $lang . '|' . implode( ',', $taxes );
+		if ( isset( $this->tax_bases_memo[ $key ] ) ) {
+			return $this->tax_bases_memo[ $key ];
+		}
 		$seen = array();
 		$out  = array();
-		foreach ( array_keys( get_taxonomies( array( 'public' => true ) ) ) as $slug ) {
+		foreach ( $taxes as $slug ) {
 			$base = UrlBases::taxonomyBase( $slug );
 			if ( isset( $seen[ $base ] ) ) {
 				continue;
@@ -1063,7 +1066,7 @@ final class Router {
 			$out[]         = array( $base, $this->bases->localizeBase( $lang, $base, array( UrlBases::FRONT, UrlBases::taxKind( (string) $slug ) ) ) );
 		}
 		usort( $out, static fn( array $a, array $b ): int => strlen( $b[1] ) <=> strlen( $a[1] ) );
-		return $out;
+		return $this->tax_bases_memo[ $key ] = $out;
 	}
 
 	/**

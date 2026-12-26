@@ -159,24 +159,29 @@ final class PanelRows {
 	 * @return array<string,array<string,string>> hash => (lang => text)
 	 */
 	public function translationsInOrder( array $hashes, array $sources ): array {
-		$all    = $this->tm->rows()->translationsForHashes( $hashes );
-		$tagged = array_values( array_filter( array_keys( $all ), static fn( $h ): bool => InlineHtml::hasTags( (string) ( $sources[ $h ] ?? '' ) ) ) );
-		if ( array() === $tagged ) {
-			return $all;
-		}
-		foreach ( $this->tm->rows()->markOrdersForHashes( $tagged ) as $hash => $orders ) {
-			foreach ( $orders as $lang => $order ) {
-				$list = InlineHtml::parseOrder( $order );
-				if ( null === $list || ! isset( $all[ $hash ][ $lang ] ) ) {
-					continue;
-				}
-				$dressed = InlineHtml::withSourceTags( (string) $sources[ $hash ], (string) $all[ $hash ][ $lang ], $list );
-				if ( null !== $dressed ) {
-					$all[ $hash ][ $lang ] = $dressed;
-				}
+		return $this->translationsAndMeta( $hashes, $sources )[0];
+	}
+
+	/**
+	 * Stored translations (dressed in source tag order when moved) and panel meta in ONE query.
+	 *
+	 * @param string[]             $hashes
+	 * @param array<string,string> $sources hash => source skeleton
+	 * @return array{0:array<string,array<string,string>>,1:array<string,array<string,array{origin:string,review:string,locked:bool,model:string,updatedAt:string,by:int}>>}
+	 */
+	public function translationsAndMeta( array $hashes, array $sources ): array {
+		$tr   = array();
+		$meta = array();
+		foreach ( $this->tm->rows()->translationRowsForHashes( $hashes ) as $hash => $langs ) {
+			$src      = (string) ( $sources[ $hash ] ?? '' );
+			$has_tags = '' !== $src && InlineHtml::hasTags( $src );
+			foreach ( $langs as $lang => $row ) {
+				$list                   = $has_tags && null !== $row['order'] ? InlineHtml::parseOrder( $row['order'] ) : null;
+				$tr[ $hash ][ $lang ]   = ( null === $list ? null : InlineHtml::withSourceTags( $src, $row['text'], $list ) ) ?? $row['text'];
+				$meta[ $hash ][ $lang ] = array( 'origin' => $row['origin'], 'review' => $row['review'], 'locked' => $row['locked'], 'model' => (string) ( $row['ai_model'] ?? '' ), 'updatedAt' => $row['updatedAt'], 'by' => $row['by'] );
 			}
 		}
-		return $all;
+		return array( $tr, $meta );
 	}
 
 	/**

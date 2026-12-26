@@ -25,7 +25,7 @@ final class MetaStrings {
 		$out = array();
 		foreach ( $meta as $key => $values ) {
 			$key = (string) $key;
-			if ( '' === $key || str_starts_with( $key, '_' ) || DynamicFields::isEtchMeta( 'meta', $key ) ) {
+			if ( '' === $key || str_starts_with( $key, '_' ) || DynamicFields::isNoTextMeta( 'meta', $key ) ) {
 				continue;
 			}
 			foreach ( (array) $values as $value ) {

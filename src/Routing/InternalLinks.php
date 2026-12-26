@@ -20,10 +20,10 @@ use ZeroLingua\Store\TermRoutes;
 final class InternalLinks {
 
 	/** First segments that are WordPress' own plumbing, never a page. */
-	private const PLUMBING = array( 'wp-admin', 'wp-content', 'wp-includes', 'wp-json' );
+	private const PLUMBING = array( 'wp-admin' => true, 'wp-content' => true, 'wp-includes' => true, 'wp-json' => true );
 
 	/** Segments that name a feed. */
-	private const FEEDS = array( 'feed', 'rss', 'rss2', 'atom', 'rdf' );
+	private const FEEDS = array( 'feed' => true, 'rss' => true, 'rss2' => true, 'atom' => true, 'rdf' => true );
 
 	/** How deep a chain of parent pages is primed before the permalinks are asked. */
 	private const PARENT_LEVELS = 8;
@@ -99,13 +99,14 @@ final class InternalLinks {
 		$default_code = $this->registry->default()['code'] ?? '';
 		$is_default   = ! empty( $lang['default'] ) || ( is_scalar( $default_code ) ? (string) $default_code : '' ) === $code;
 
-		$todo = array();
+		$rest_prefix = self::restPrefix();
+		$todo        = array();
 		foreach ( $hrefs as $href ) {
 			$href = (string) $href;
 			if ( array_key_exists( $code . '|' . $href, $this->memo ) || isset( $todo[ $href ] ) ) {
 				continue;
 			}
-			$link = $this->parse( $href, $code, $home_auth, $home_path, $is_default );
+			$link = $this->parse( $href, $code, $home_auth, $home_path, $is_default, $rest_prefix );
 			if ( null === $link ) {
 				$this->memo[ $code . '|' . $href ] = null;
 				continue;
@@ -138,11 +139,30 @@ final class InternalLinks {
 
 		// Under the page's own prefix: a path that IS one of this language's routes is
 		// finished. Only the rest can be a source slug written under the prefix.
-		$current = array();
-		foreach ( $todo as $link ) {
+		$unrestricted = null === $this->availability || ! $this->availability->restricts();
+		$routed_slugs = $unrestricted ? $this->routes->routedSourceSlugs( $code ) : null;
+		$current_noop = $unrestricted && ( array() === $routed_slugs || ( null === $routed_slugs && false === $this->routes->hasAnyFor( $code ) ) );
+		$current      = array();
+		foreach ( $todo as $href => $link ) {
 			if ( 'current' === $link['where'] ) {
+				if ( $current_noop ) {
+					$this->memo[ $code . '|' . $href ] = null;
+					unset( $todo[ $href ] );
+					continue;
+				}
+				if ( null !== $routed_slugs && '' !== $link['norm'] ) {
+					$last = substr( $link['norm'], (int) strrpos( '/' . $link['norm'], '/' ) );
+					if ( ! isset( $routed_slugs[ $last ] ) && ! isset( $routed_slugs[ strtolower( rawurlencode( $last ) ) ] ) ) {
+						$this->memo[ $code . '|' . $href ] = null;
+						unset( $todo[ $href ] );
+						continue;
+					}
+				}
 				$current[] = $link['rel'];
 			}
+		}
+		if ( array() === $todo ) {
+			return;
 		}
 		$routed = array();
 		foreach ( array() === $current ? array() : array_keys( $this->routes->resolveMany( $code, $current ) ) as $path ) {
@@ -199,9 +219,12 @@ final class InternalLinks {
 				$this->memo[ $code . '|' . $href ] = null;
 				continue;
 			}
-			$target_auth = HostMap::authorityOfUrl( $target );
-			$keep_abs    = 'root' !== $link['form'] || ( '' !== $target_auth && $target_auth !== $page_auth );
-			$served      = ( $keep_abs ? $target : self::pathOf( $target ) ) . $suffix( $link );
+			$keep_abs = 'root' !== $link['form'];
+			if ( ! $keep_abs ) {
+				$target_auth = HostMap::authorityOfUrl( $target );
+				$keep_abs    = '' !== $target_auth && $target_auth !== $page_auth;
+			}
+			$served = ( $keep_abs ? $target : self::pathOf( $target ) ) . $suffix( $link );
 			$this->memo[ $code . '|' . $href ] = $served !== trim( $href ) ? $served : null;
 		}
 	}
@@ -236,20 +259,21 @@ final class InternalLinks {
 	 *
 	 * @return array{rel:string,norm:string,query:string,frag:string,form:string,where:string}|null
 	 */
-	private function parse( string $href, string $code, string $home_auth, string $home_path, bool $is_default = false ): ?array {
+	private function parse( string $href, string $code, string $home_auth, string $home_path, bool $is_default = false, ?string $rest_prefix = null ): ?array {
 		$url = trim( $href );
 		if ( '' === $url || '#' === $url[0] || '?' === $url[0] ) {
 			return null;
 		}
-		$form = 'root';
-		if ( str_starts_with( $url, '//' ) ) {
+		if ( '/' === $url[0] ) {
+			$form = '/' === ( $url[1] ?? '' ) ? 'absolute' : 'root';
+		} elseif ( str_starts_with( $url, 'https://' ) || str_starts_with( $url, 'http://' ) ) {
 			$form = 'absolute';
 		} elseif ( preg_match( '#^([a-z][a-z0-9+.\-]*):#i', $url, $m ) ) {
 			if ( ! in_array( strtolower( $m[1] ), array( 'http', 'https' ), true ) ) {
 				return null;
 			}
 			$form = 'absolute';
-		} elseif ( '/' !== $url[0] ) {
+		} else {
 			return null; // document-relative: resolved against a URL that differs per language
 		}
 
@@ -304,14 +328,16 @@ final class InternalLinks {
 			$segments = explode( '/', $rel );
 			$first    = strtolower( $segments[0] );
 			$last     = (string) end( $segments );
-			if ( in_array( $first, self::PLUMBING, true ) || $first === self::restPrefix() ) {
+			if ( isset( self::PLUMBING[ $first ] ) || $first === ( $rest_prefix ?? self::restPrefix() ) ) {
 				return null;
 			}
 			if ( str_contains( $last, '.' ) ) {
 				return null;
 			}
-			if ( array() !== array_intersect( array_map( 'strtolower', $segments ), self::FEEDS ) ) {
-				return null;
+			foreach ( $segments as $seg ) {
+				if ( isset( self::FEEDS[ strtolower( $seg ) ] ) ) {
+					return null;
+				}
 			}
 			$row = $this->registry->byPrefix( $segments[0] );
 			if ( null !== $row && ! empty( $row['enabled'] ) && Registry::prefixOf( $row ) === $segments[0] ) {
@@ -456,21 +482,13 @@ final class InternalLinks {
 		// WooCommerce's `/shop/%product_cat%/`, a CPT UI rewrite with `%tax%` — through its
 		// post_type_link filter (wc_product_post_type_link() reads get_the_terms() per
 		// product). The same term cache, filled for each such type in one read.
-		$extra   = is_object( $GLOBALS['wp_rewrite'] ?? null ) ? (array) ( $GLOBALS['wp_rewrite']->extra_permastructs ?? array() ) : array();
 		$by_type = array();
 		foreach ( $rows as $row ) {
 			$by_type[ (string) $row->post_type ][] = (int) $row->ID;
 		}
 		foreach ( $by_type as $type => $type_ids ) {
-			$struct = (string) ( $extra[ $type ]['struct'] ?? '' );
-			if ( 'post' === $type || '' === $struct || ! function_exists( 'update_object_term_cache' ) ) {
-				continue;
-			}
-			foreach ( get_object_taxonomies( (string) $type ) as $taxonomy ) {
-				if ( str_contains( $struct, '%' . $taxonomy . '%' ) ) {
-					update_object_term_cache( $type_ids, (string) $type );
-					break;
-				}
+			if ( 'post' !== $type && function_exists( 'update_object_term_cache' ) && array() !== RoutesCollector::namedTaxonomies( (string) $type ) ) {
+				update_object_term_cache( $type_ids, (string) $type );
 			}
 		}
 		if ( str_contains( $structure, '%author%' ) && function_exists( 'cache_users' ) ) {

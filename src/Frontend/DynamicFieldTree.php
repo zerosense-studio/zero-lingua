@@ -31,7 +31,7 @@ final class DynamicFieldTree {
 				continue;
 			}
 			foreach ( $bucket as $key => $unused ) {
-				if ( ! is_string( $key ) || ( ! str_starts_with( $key, '_' ) && ! DynamicFields::isEtchMeta( $ns, $key ) ) ) {
+				if ( ! is_string( $key ) || ( ! str_starts_with( $key, '_' ) && ! DynamicFields::isNoTextMeta( $ns, $key ) ) ) {
 					return true;
 				}
 			}
@@ -80,7 +80,7 @@ final class DynamicFieldTree {
 	 */
 	public static function eachString( array $arr, string $ns, \Closure $fn, bool $root = true ): void {
 		foreach ( $arr as $key => $value ) {
-			if ( is_string( $key ) && ( str_starts_with( $key, '_' ) || ( $root && DynamicFields::isEtchMeta( $ns, $key ) ) ) ) {
+			if ( is_string( $key ) && ( str_starts_with( $key, '_' ) || ( $root && DynamicFields::isNoTextMeta( $ns, $key ) ) ) ) {
 				continue;
 			}
 			if ( is_array( $value ) ) {
@@ -151,7 +151,7 @@ final class DynamicFieldTree {
 	public static function mapStrings( array $arr, callable $fn, string $ns, string $path = '', ?bool $ask = null, ?\Closure $refuse = null ): array {
 		$ask ??= Hooks::has( 'zero_lingua/translatable_field' );
 		foreach ( $arr as $key => $value ) {
-			if ( is_string( $key ) && ( str_starts_with( $key, '_' ) || ( '' === $path && DynamicFields::isEtchMeta( $ns, $key ) ) ) ) {
+			if ( is_string( $key ) && ( str_starts_with( $key, '_' ) || ( '' === $path && DynamicFields::isNoTextMeta( $ns, $key ) ) ) ) {
 				continue;
 			}
 			$leaf = '' === $path ? (string) $key : $path . '.' . $key;
@@ -194,10 +194,12 @@ final class DynamicFieldTree {
 
 	/**
 	 * Pure pre-filter derived excerpt (before `get_the_excerpt`), cacheable per content + lang + length.
+	 *
+	 * @param bool $any also of a type that shows no excerpt: a page's description is made of its body all the same
 	 */
-	public static function deriveExcerptTrimmed( Resolver $resolver, \WP_Post $post, string $lang, int $length ): string {
+	public static function deriveExcerptTrimmed( Resolver $resolver, \WP_Post $post, string $lang, int $length, bool $any = false ): string {
 		$content = $post->post_content;
-		if ( '' === trim( $content ) || ! ClassicContent::excerptIsContent( $post ) ) {
+		if ( '' === trim( $content ) || ( ! $any && ! ClassicContent::excerptIsContent( $post ) ) ) {
 			return '';
 		}
 		$has_blocks = str_contains( $content, '<!-- wp:' ) && function_exists( 'parse_blocks' );

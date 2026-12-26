@@ -18,8 +18,12 @@ use ZeroLingua\Core\PostWalk;
 use ZeroLingua\Core\SiteOptions;
 use ZeroLingua\Lang\Context;
 use ZeroLingua\Lang\Registry;
+use ZeroLingua\Seo\OriginalOnly;
+use ZeroLingua\Seo\SeoPlugin;
+use ZeroLingua\Store\PostAbsent;
 use ZeroLingua\Store\TranslationMemory;
 use ZeroLingua\Translate\Extractor;
+use ZeroLingua\Translate\Hasher;
 use ZeroLingua\Translate\Resolver;
 use ZeroLingua\Store\Producer;
 use ZeroLingua\Translate\AdminLabels;
@@ -59,9 +63,15 @@ final class DynamicFields {
 	 */
 	public const ETCH_META = array( 'etch_component_html_key', 'etch_component_properties', 'etch_component_legacy_id' );
 
-	/** Is this leaf one of Etch's own post-meta keys (ETCH_META) — never a field of the site's? */
-	public static function isEtchMeta( string $ns, string $key ): bool {
-		return 'meta' === $ns && in_array( $key, self::ETCH_META, true );
+	/**
+	 * An SEO plugin's own post meta (robots, keywords, «off»), whether or not the plugin is still here. What of it a
+	 * page prints, its descriptor names (SeoPlugin::ownsMetaPath()) or goes in the structured data (`rank_math_schema_…`).
+	 */
+	private const SEO_META = '/^(?:slim_seo|rank_math|yoast|seopress|aioseo|autodescription)(?!\w*_(?:schema|snippet)_)/i';
+
+	/** Is this leaf a tool's own post meta (ETCH_META, SEO_META) — never a field of the site's? */
+	public static function isNoTextMeta( string $ns, string $key ): bool {
+		return 'meta' === $ns && ( in_array( $key, self::ETCH_META, true ) || ( 1 === preg_match( self::SEO_META, $key ) && ! SeoPlugin::ownsMetaPath( $key ) ) );
 	}
 
 	/** Post/user/term meta key caching that object's collected field-string hashes. */
@@ -128,16 +138,16 @@ final class DynamicFields {
 	private array $handled = array();
 
 	/**
-	 * Per-request memo: "type|id" => hash => [ source text, its letters ], the object's own rows (storedFormOf()).
+	 * Per-request memo: "type|id" => hash => [ source text, its letters ], the object's own rows (storedFormsOf()).
 	 *
 	 * @var array<string,array<string,array{0:string,1:string}>>
 	 */
 	private array $own_rows = array();
 
 	/**
-	 * Per-request memo: "type|id|printed hash" => the stored text it is the printing of, or null.
+	 * Per-request memo: "type|id|printed hash" => the stored texts it is the printing of (storedFormsOf()).
 	 *
-	 * @var array<string,?string>
+	 * @var array<string,list<string>>
 	 */
 	private array $printings = array();
 
@@ -223,7 +233,7 @@ final class DynamicFields {
 	 * @param mixed $value
 	 */
 	public function onMetaWritten( $meta_id, $post_id, $key, $value ): void {
-		if ( is_string( $key ) && ! str_starts_with( $key, '_' ) && ! self::isEtchMeta( 'meta', $key ) && is_string( $value ) && null !== $this->extractor->unit( $value ) ) {
+		if ( is_string( $key ) && ! str_starts_with( $key, '_' ) && ! self::isNoTextMeta( 'meta', $key ) && is_string( $value ) && '' !== trim( $value ) && ! is_numeric( $value ) && null !== $this->extractor->unit( $value ) ) {
 			$this->written[ self::blogId() ][ is_numeric( $post_id ) ? (int) $post_id : 0 ] = true;
 		}
 	}
@@ -320,7 +330,7 @@ final class DynamicFields {
 
 	/**
 	 * A stamp that still holds what no field owns, where no save rewrites it (an Etch site: the render
-	 * is its only writer): ETCH_META values and Meta Box types with no text (FieldSources::textOnlyFields()),
+	 * is its only writer): what is no text (isNoTextMeta(), a machine value) and Meta Box types with no text (FieldSources::textOnlyFields()),
 	 * dropped as the save does. ONLY REMOVES: adding is the render's job; readers run only while a hash
 	 * is unexplained.
 	 */
@@ -338,11 +348,11 @@ final class DynamicFields {
 		}
 		$gone = array();
 		$meta = is_array( $data['meta'] ?? null ) ? $data['meta'] : array();
-		foreach ( self::ETCH_META as $key ) {
-			foreach ( (array) ( $meta[ $key ] ?? array() ) as $value ) {
-				$unit = is_string( $value ) ? $this->extractor->unit( $value ) : null;
-				if ( $unit ) {
-					$gone[] = (string) $unit['hash'];
+		$sum  = new Hasher();
+		foreach ( $meta as $key => $values ) {
+			foreach ( (array) $values as $value ) {
+				if ( is_string( $value ) && ( self::isNoTextMeta( 'meta', (string) $key ) || $this->extractor->isMachineValue( $value ) ) ) {
+					$gone[] = $sum->hash( $sum->skeleton( trim( $value ) )[0] );
 				}
 			}
 		}
@@ -464,17 +474,18 @@ final class DynamicFields {
 	 * is the slot), or in the source language noted for the residue. The per-field opt-out is asked here.
 	 *
 	 * @param bool                         $plain  The sink escapes on its own: hand the translation over decoded.
-	 * @param (\Closure(string):string)|null $format The door's formatter of the STORED value, when known: see storedFormOf().
+	 * @param (\Closure(string):string)|null $format The door's formatter of the STORED value, when known: see storedFormsOf().
 	 * @param bool                         $text   False when the field's type holds no text (FieldSources::metaboxFieldNotText()).
+	 * @param bool|null                    $editor Is it an editor field? Null when its type is not known (curled()).
 	 */
-	public function serveValue( string $value, string $ns, string $leaf, string $type, int $id, bool $plain = false, ?\Closure $format = null, bool $text = true, bool $require_p = true ): string {
+	public function serveValue( string $value, string $ns, string $leaf, string $type, int $id, bool $plain = false, ?\Closure $format = null, bool $text = true, bool $require_p = true, ?bool $editor = null ): string {
 		if ( '' === trim( $value ) ) {
 			return $value;
 		}
 		try {
 			$this->syncBlog();
 			// ETCH_META is refused like an opted-out field, before the filter is asked.
-			if ( self::isEtchMeta( $ns, $leaf ) || ! (bool) Hooks::filter( 'zero_lingua/translatable_field', true, $leaf, $value, $ns ) ) {
+			if ( self::isNoTextMeta( $ns, $leaf ) || ! (bool) Hooks::filter( 'zero_lingua/translatable_field', true, $leaf, $value, $ns ) ) {
 				// HOOKS.md promises an excluded field never picks up a translation stored
 				// under the same text; refusing it keeps that true at the HTML seam too
 				// (Translate\Resolver::refuse()).
@@ -492,7 +503,10 @@ final class DynamicFields {
 				// One prime per post per request, as the Etch path takes per object.
 				$this->tm->primer()->primeForPost( $id, $lang );
 			}
-			$served = $this->resolver->translateText( $value, $lang, false, false, $leaf, $plain );
+			// What it prints may be, letter by letter, the post's excerpt: the field's own words go first.
+			$served = null !== $format && 'post' === $type && ( $this->extractor->unit( $value )['hash'] ?? null ) === $this->excerptHash( $id )
+				? $this->servePrinting( $value, $type, $id, $lang, $leaf, $plain, $format, $require_p ) : null;
+			$served ??= self::curled( $this->resolver->translateText( $value, $lang, false, false, $this->slotOf( $value, $type, $id, $leaf, $lang ), $plain ), $value, null === $format ? false : $editor );
 			if ( null === $served && null !== $format ) {
 				$served = $this->servePrinting( $value, $type, $id, $lang, $leaf, $plain, $format, $require_p );
 			}
@@ -503,6 +517,19 @@ final class DynamicFields {
 			}
 			return $value;
 		}
+	}
+
+	/**
+	 * The slot a field's text is read from: its post's own words for it first (ServingReader::ownFieldSlot()), then the
+	 * field's path. Of a kind kept in the original, the post or term it is of, which is what serves it as written.
+	 */
+	private function slotOf( string $value, string $type, int $id, string $leaf, string $lang ): string {
+		$kind = array( 'post' => PostAbsent::POST, 'term' => PostAbsent::TERM )[ $type ] ?? null;
+		if ( null !== $kind && OriginalOnly::covers( $kind, $id ) ) {
+			return $type . ':' . $id . ':field';
+		}
+		$unit = 'post' === $type && $id > 0 ? $this->extractor->unit( $value ) : null;
+		return null === $unit ? $leaf : ( $this->tm->reader()->ownFieldSlot( (string) $unit['hash'], $lang, $id, $leaf ) ?? $leaf );
 	}
 
 	/** Active target language code when rendering a translation, or `''` on the default language. */
@@ -529,8 +556,8 @@ final class DynamicFields {
 		if ( isset( $this->stamps[ $key ][ $hash ] ) || isset( $this->served[ $bid ][ $key ][ $hash ] ) ) {
 			return;
 		}
-		// A printing of a text the object already stores would be its twin (storedFormOf()).
-		if ( null !== $format && null !== $this->storedFormOf( $type, $id, $value, $unit, $format, $require_p ) ) {
+		// A printing of a text the object already stores would be its twin (storedFormsOf()).
+		if ( null !== $format && array() !== $this->storedFormsOf( $type, $id, $value, $unit, $format, $require_p ) ) {
 			return;
 		}
 		$this->served[ $bid ][ $key ][ $hash ] = (string) $unit['skeleton'];
@@ -547,11 +574,11 @@ final class DynamicFields {
 	 *
 	 * @param array{skeleton:string,placeholders:array<int,string>,hash:string} $unit $printed's own unit
 	 * @param \Closure(string):string                                            $format
-	 * @return string|null The source text of the object's row that $printed is the printing of.
+	 * @return list<string> The source texts of the object's rows that $printed is the printing of, a post's excerpt last: no field is it.
 	 */
-	private function storedFormOf( string $type, int $id, string $printed, array $unit, \Closure $format, bool $require_p = true ): ?string {
+	private function storedFormsOf( string $type, int $id, string $printed, array $unit, \Closure $format, bool $require_p = true ): array {
 		if ( $require_p && false === strpos( $printed, '<' ) ) {
-			return null;
+			return array();
 		}
 		$key  = $type . '|' . $id;
 		$memo = $key . '|' . $unit['hash'];
@@ -565,7 +592,7 @@ final class DynamicFields {
 			}
 		}
 		$letters = self::letters( $printed );
-		$found   = null;
+		$found   = array();
 		foreach ( $this->own_rows[ $key ] as $hash => list( $source, $source_letters ) ) {
 			// Not the printed row itself, which an older stamp may still hold.
 			if ( (string) $hash === $unit['hash'] || $source_letters !== $letters ) {
@@ -573,35 +600,52 @@ final class DynamicFields {
 			}
 			$formatted = $this->extractor->unit( (string) $format( $source ) );
 			if ( null !== $formatted && $formatted['hash'] === $unit['hash'] ) {
-				$found = $source;
-				break;
+				$found[ (string) $hash ] = $source;
 			}
 		}
+		if ( count( $found ) > 1 && 'post' === $type ) {
+			$found = array_diff_key( $found, array( $this->excerptHash( $id ) => true ) ) + $found;
+		}
+		$found = array_values( $found );
 		return $this->printings[ $memo ] = $found;
 	}
 
 	/**
-	 * Serving's half of storedFormOf(): the stored row's translation, run through the same
+	 * Serving's half of storedFormsOf(): the stored row's translation, run through the same
 	 * formatter as its source. Null when there is no stored form or no translation.
 	 *
 	 * @param \Closure(string):string $format
 	 */
 	private function servePrinting( string $value, string $type, int $id, string $lang, string $leaf, bool $plain, \Closure $format, bool $require_p = true ): ?string {
-		$unit   = $this->extractor->unit( $value );
-		$stored = null === $unit ? null : $this->storedFormOf( $type, $id, $value, $unit, $format, $require_p );
-		if ( null === $stored ) {
-			return null;
+		$unit = $this->extractor->unit( $value );
+		foreach ( null === $unit ? array() : $this->storedFormsOf( $type, $id, $value, $unit, $format, $require_p ) as $stored ) {
+			$slot       = $this->slotOf( $stored, $type, $id, $leaf, $lang );
+			$translated = $this->resolver->translateText( $stored, $lang, false, false, $slot, $plain );
+			if ( null === $translated && $slot === $leaf && str_contains( $leaf, '.' ) ) {
+				$translated = $this->resolver->translateText( $stored, $lang, false, false, str_replace( '.', '_', $leaf ), $plain );
+			}
+			if ( null !== $translated ) {
+				return (string) $format( $translated );
+			}
 		}
-		$translated = $this->resolver->translateText( $stored, $lang, false, false, $leaf, $plain );
-		if ( null === $translated && str_contains( $leaf, '.' ) ) {
-			$translated = $this->resolver->translateText( $stored, $lang, false, false, str_replace( '.', '_', $leaf ), $plain );
-		}
-		return null === $translated ? null : (string) $format( $translated );
+		return null;
 	}
 
-	/** What formatting never moves: the letters and digits of a text, tags and entities aside. */
+	/**
+	 * The translation of an editor field that prints as it is stored: its own quotes and dashes curl as the source's
+	 * would (leandreclown, 12-2026). A field of an unknown type is an editor's when it prints paragraphs.
+	 */
+	private static function curled( ?string $served, string $value, ?bool $editor ): ?string {
+		return null !== $served && ( $editor ?? false !== stripos( $value, '</p>' ) ) && function_exists( 'wptexturize' ) ? wptexturize( $served ) : $served;
+	}
+
+	private function excerptHash( int $id ): string {
+		return (string) ( $this->extractor->unit( (string) ( get_post( $id )->post_excerpt ?? '' ) )['hash'] ?? '' );
+	}
+
+	/** What formatting never moves: the letters and digits of a text, tags and entities aside («24×7» is 24x7). */
 	private static function letters( string $text ): string {
-		return (string) preg_replace( '/[^\p{L}\p{N}]+/u', '', html_entity_decode( strip_tags( $text ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
+		return (string) preg_replace( '/[^\p{L}\p{N}]+/u', '', Hasher::foldHoleText( html_entity_decode( strip_tags( $text ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) );
 	}
 
 	/**
@@ -731,7 +775,8 @@ final class DynamicFields {
 			$has_filter = ! $is_default && Hooks::has( 'zero_lingua/translatable_field' );
 			$ex_len     = ( ! $is_default && $gen ) ? DynamicFieldTree::excerptLength() : 0;
 			$post_sig   = $post instanceof \WP_Post ? $post->post_title . "\0" . $post->post_excerpt . "\0" . $post->post_type : '';
-			$handle_sig = $post_sig . "\0" . ( $post instanceof \WP_Post ? $post->post_content : '' ) . "\0" . $ex_len . ( $has_filter ? '1' : '0' );
+			$body_sig   = ( $gen && $post instanceof \WP_Post ) ? hash( 'xxh128', $post->post_content ) : '';
+			$handle_sig = $post_sig . "\0" . $body_sig . "\0" . $ex_len . ( $has_filter ? '1' : '0' );
 			if ( ! $is_default && $memo_ok && isset( $this->handled[ $hkey ] ) && $this->handled[ $hkey ]['sig'] === $handle_sig && $this->handled[ $hkey ]['in'] === $data ) {
 				return $this->handled[ $hkey ]['out'];
 			}
@@ -746,17 +791,19 @@ final class DynamicFields {
 			if ( $is_default ) {
 				return $data;
 			}
-			// Skip already-primed posts; skip NAMESPACES when there are no public keys or the stamp is empty.
-			if ( 'post' === $type && $id > 0 && ! $this->tm->primer()->isPrimed( $id, $lang ) ) {
-				$this->tm->primer()->primeForPost( $id, $lang );
-			}
 			$skip_ns = ! $has_keys || ( 'post' === $type && $id > 0 && array() === $this->last_stamp && empty( $data['metabox'] ) );
-			$hashes  = $this->servedHashes( $data, $gen, $skip_ns );
-			if ( 'post' !== $type && ! empty( $this->last_stamp ) ) {
-				$hashes = array_values( array_unique( array_merge( $hashes, $this->last_stamp ) ) );
-			}
-			if ( array() !== $hashes ) {
-				$this->tm->primer()->prime( $hashes, $lang );
+			if ( ! \ZeroLingua\Store\ServingPack::coversChain( $lang, false ) ) {
+				// Skip already-primed posts; skip NAMESPACES when there are no public keys or the stamp is empty.
+				if ( 'post' === $type && $id > 0 && ! $this->tm->primer()->isPrimed( $id, $lang ) ) {
+					$this->tm->primer()->primeForPost( $id, $lang );
+				}
+				$hashes = $this->servedHashes( $data, $gen, $skip_ns );
+				if ( 'post' !== $type && ! empty( $this->last_stamp ) ) {
+					$hashes = array_values( array_unique( array_merge( $hashes, $this->last_stamp ) ) );
+				}
+				if ( array() !== $hashes ) {
+					$this->tm->primer()->prime( $hashes, $lang );
+				}
 			}
 			$out = $data;
 			foreach ( $skip_ns ? array() : self::NAMESPACES as $ns ) {
@@ -769,7 +816,7 @@ final class DynamicFields {
 						// `plain`: Etch escapes plain text itself; HTML ACF wysiwyg (`<`) keeps markup.
 						function ( string $s, string $leaf ) use ( $ns, $acf_fmt, $type, $id, $lang ): string {
 							$rich = 'acf' === $ns && false !== strpos( $s, '<' );
-							$hit  = $this->resolver->translateText( $s, $lang, false, false, $leaf, ! $rich );
+							$hit  = self::curled( $this->resolver->translateText( $s, $lang, false, false, $this->slotOf( $s, $type, $id, $leaf, $lang ), ! $rich ), $s, $rich ? null : false );
 							if ( null === $hit && $rich && null !== $acf_fmt ) {
 								$hit = $this->servePrinting( $s, $type, $id, $lang, $leaf, false, $acf_fmt );
 							}
@@ -977,9 +1024,17 @@ final class DynamicFields {
 		// `post` fields belong to the post via membership (MembershipCollector unions
 		// this HASHES_META stamp). user / term / option fields have no owning post, so
 		// they are site-global, or they would look like tombstones. See L26343.
-		$global = 'post' !== $type;
+		$global  = 'post' !== $type;
+		$sources = $this->tm->sources();
+		$primed  = array() !== $existing ? $sources->primeSourceRows( array_map( 'strval', array_keys( $pairs ) ) ) : array();
 		foreach ( $pairs as $hash => $skeleton ) {
-			$this->tm->sources()->upsertSource( $hash, $skeleton, $global, $bits[ $hash ] ?? Producer::FIELD );
+			$bit = $bits[ $hash ] ?? Producer::FIELD;
+			if ( array() === $primed || ! $sources->sourceRowHolds( (string) $hash, $skeleton, $global, $bit ) ) {
+				$sources->upsertSource( (string) $hash, $skeleton, $global, $bit );
+			}
+		}
+		if ( array() !== $primed ) {
+			$sources->unprimeSourceRows( $primed );
 		}
 		$this->stampSet( $type, $id, $hashes );
 		if ( null !== $print && $post instanceof \WP_Post ) {
@@ -1180,11 +1235,15 @@ final class DynamicFields {
 
 	/**
 	 * The options pages' stamp, SEEDED where it is read: a missing row gets an empty, autoloaded one so later
-	 * reads are free.
+	 * reads are free. A row with hashes is not autoloaded: a translated page has it in its serving pack.
 	 *
 	 * @return mixed
 	 */
 	private function optionStamp() {
+		$pack = $this->context->translating() ? \ZeroLingua\Store\ServingPack::forLang( $this->context->code(), false ) : null;
+		if ( null !== $pack ) {
+			return $pack['f'];
+		}
 		$value = get_option( self::HASHES_OPTION, null );
 		if ( null === $value ) {
 			add_option( self::HASHES_OPTION, array(), '', true );
@@ -1207,6 +1266,7 @@ final class DynamicFields {
 				break;
 			case 'option':
 				update_option( self::HASHES_OPTION, $hashes, false );
+				\ZeroLingua\Store\ServingPack::bump();
 				break;
 		}
 	}

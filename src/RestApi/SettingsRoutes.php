@@ -66,7 +66,7 @@ final class SettingsRoutes {
 		$add( '/languages/hreflang', array( $this, 'setLanguageHreflang' ), array( 'code' => $req_str, 'hreflang' => $opt_str ) );
 		$add( '/ai-settings', array( $this, 'saveAi' ) );
 		$add( '/test-connection', array( $this, 'testConnection' ) );
-		$add( '/ai-models', array( $this, 'aiModels' ), array( 'refresh' => array( 'type' => 'boolean', 'default' => false ) ) );
+		$add( '/ai-models', array( $this, 'aiModels' ), array( 'refresh' => array( 'type' => 'boolean', 'default' => false ), 'provider' => array( 'type' => 'string', 'default' => '' ) ) );
 		$add( '/glossary', array( $this, 'saveGlossary' ), array( 'glossary' => $opt_str ) );
 
 		// Kept verbatim for AuthzReviewerTest static contract check.
@@ -90,8 +90,11 @@ final class SettingsRoutes {
 				'foreignDefault' => array( 'type' => 'boolean' ),
 				'coreBlocks'     => array( 'type' => 'string', 'enum' => \ZeroLingua\Core\SiteOptions::CORE_BLOCKS ),
 				'exclusions'     => array( 'type' => 'string' ),
+				'liveAnswers'    => array( 'type' => 'boolean' ),
+				'liveTexts'      => array( 'type' => 'boolean' ),
 				'neverFields'    => array( 'type' => 'array', 'items' => array( 'type' => 'object' ) ), // fields never translated (L26612)
 				'langFields'     => array( 'type' => 'array', 'items' => array( 'type' => 'object' ) ),
+				'originalOnly'   => array( 'type' => 'array', 'items' => array( 'type' => 'string' ) ), // Seo\OriginalOnly
 			),
 			'/reviewer-options' => array( 'reviewerTypes' => array( 'type' => 'array', 'items' => array( 'type' => 'string' ) ) ),
 			'/switcher-options' => array( 'browserBar' => array( 'type' => 'boolean' ), 'returnBar' => array( 'type' => 'boolean' ), 'switcher' => array( 'type' => 'object' ) ),
@@ -273,7 +276,12 @@ final class SettingsRoutes {
 	/** @param \WP_REST_Request $request */
 	public function saveAi( $request ): \WP_REST_Response {
 		$this->ai_settings->save( self::map( $request->get_param( 'ai' ) ) );
-		return rest_ensure_response( $this->withWpAi( $this->settings->snapshot() ) );
+		$snap    = $this->withWpAi( $this->settings->snapshot() );
+		$refusal = $this->ai_settings->lastRefusal();
+		if ( '' !== $refusal ) {
+			$snap['refused'] = $refusal;
+		}
+		return rest_ensure_response( $snap );
 	}
 
 	/**
@@ -307,7 +315,8 @@ final class SettingsRoutes {
 	 * @param \WP_REST_Request<array<string,mixed>> $request
 	 */
 	public function aiModels( $request ): \WP_REST_Response {
-		$provider = $this->ai_settings->provider();
+		$asked    = self::str( $request->get_param( 'provider' ) );
+		$provider = in_array( $asked, AiSettings::PROVIDERS, true ) ? $asked : $this->ai_settings->provider();
 		$force    = (bool) $request->get_param( 'refresh' );
 		$cause    = '';
 
@@ -372,19 +381,20 @@ final class SettingsRoutes {
 		$err = $client->lastError();
 		if ( '' !== $err ) {
 			$cause = $client->lastCause();
+			$extra = array();
+			if ( 'bad_model' === $cause ) {
+				\ZeroLingua\AI\ModelCatalog::refresh( $client, $this->ai_settings->provider() );
+				$extra['choices'] = \ZeroLingua\AI\ModelCatalog::choices();
+			}
 			return rest_ensure_response( array(
 				'ok'           => false,
 				'cause'        => $cause,
 				'error'        => \ZeroLingua\AI\AiClient::saidFor( $cause ),
 				'error_detail' => $err,
-			) );
+			) + $extra );
 		}
 		$text = $out[0] ?? null;
 		if ( null === $text || '' === trim( (string) $text ) ) {
-			// IT ANSWERED, BUT SAID NOTHING. Counts as a failure: an engine that
-			// returns empty translates exactly as badly as one that is down, and
-			// calling it «ok» because there was a 200 is precisely the lie this
-			// button exists not to tell.
 			return rest_ensure_response( array(
 				'ok'           => false,
 				'cause'        => 'unreadable',
@@ -392,7 +402,11 @@ final class SettingsRoutes {
 				'error_detail' => '',
 			) );
 		}
-		return rest_ensure_response( array( 'ok' => true, 'cause' => '', 'error' => '', 'error_detail' => '' ) );
+		$prov = $this->ai_settings->provider();
+		if ( 'deepl' !== $prov && \ZeroLingua\AI\ModelCatalog::stale( $prov ) ) {
+			\ZeroLingua\AI\ModelCatalog::refresh( $client, $prov );
+		}
+		return rest_ensure_response( array( 'ok' => true, 'cause' => '', 'error' => '', 'error_detail' => '', 'choices' => \ZeroLingua\AI\ModelCatalog::choices() ) );
 	}
 
 	/** @param \WP_REST_Request<array<string,mixed>> $request */
@@ -524,6 +538,8 @@ final class SettingsRoutes {
 			'foreignDefault'   => 'foreign_default',
 			'coreBlocks'       => 'core_blocks',
 			'exclusions'   => 'seam_exclusions',
+			'liveAnswers'  => 'live_answers',
+			'liveTexts'    => 'live_texts',
 			'updateStats'  => 'update_stats',
 			'fonts'        => 'fonts',
 			'browserBar'   => 'browser_bar',
@@ -531,6 +547,7 @@ final class SettingsRoutes {
 			'reviewerTypes' => 'reviewer_types',
 			'neverFields'   => 'never_fields',
 			'langFields'    => 'lang_fields',
+			'originalOnly'  => 'original_only',
 			'mcpRemote'        => 'mcp_remote',
 			'abilitiesEnabled' => 'abilities_enabled',
 		);

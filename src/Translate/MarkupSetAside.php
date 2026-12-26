@@ -34,6 +34,11 @@ final class MarkupSetAside {
 		return null !== InlineHtml::withSourceTags( $source_text, $text, InlineHtml::parseOrder( $mark_order ) );
 	}
 
+	/** fits(), and over a source with no tag none of its own: some builders refuse one, others print it raw. */
+	public static function serves( string $source, string $text, ?string $mark_order = null ): bool {
+		return self::fits( $source, $text, $mark_order ) && ( InlineHtml::hasTags( $source ) || InlineHtml::namesSurvive( $source, $text ) );
+	}
+
 	/**
 	 * Set aside and draft what does not fit, chunk by chunk, until the scan is done or the
 	 * deadline passes. At least one chunk runs whatever the deadline. True when the scan is

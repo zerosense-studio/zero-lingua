@@ -12,6 +12,7 @@ namespace ZeroLingua\Security;
 
 use ZeroLingua\Core\Hooks;
 use ZeroLingua\Core\SiteOptions;
+use ZeroLingua\Frontend\OverlayRequest;
 use ZeroLingua\ReviewerInvite\ReviewerInvite;
 use ZeroLingua\Store\TranslationMemory;
 
@@ -77,13 +78,30 @@ final class Authz {
 		return current_user_can( 'edit_post', $post_id ) || self::reviews( $post_id );
 	}
 
-	/** May the current user write/approve/lock a scoped slot (`post:`, `bricks:`, `elementor:`, `menu:`)? */
+	/**
+	 * May the current user write/approve/lock a scoped slot (`post:`, `bricks:`, `elementor:`, `menu:`)? The table takes
+	 * `POST:7` or `pöst:7` for `post:7` (its collation), so before a colon only a name it can never read as one of these
+	 * passes: plain, with a letter of another alphabet, or with letters none of them has in that order (`título`).
+	 */
 	public static function canEditSlot( string $slot ): bool {
 		$slot = trim( $slot );
-		if ( 1 === preg_match( '/^(?:post:([1-9]\d*)(?::(?:[1-9]\d*|title|excerpt))?|(?:bricks|elementor):([1-9]\d*):.+)$/', $slot, $m ) ) {
+		if ( 1 === preg_match( '/^(?:post:([1-9]\d*)(?::(?:[1-9]\d*|title|excerpt|field))?|(?:bricks|elementor):([1-9]\d*):.+)$/', $slot, $m ) ) {
 			return self::canEditPost( (int) ( '' !== $m[1] ? $m[1] : $m[2] ) );
 		}
-		return 1 === preg_match( '/^menu:[1-9]\d*$/', $slot ) ? self::siteWide() : 1 !== preg_match( '/^(?:post|bricks|elementor|menu):/', $slot );
+		if ( 1 === preg_match( '/^menu:[1-9]\d*$/', $slot ) ) {
+			return self::siteWide();
+		}
+		$name = preg_split( '/[:\x{FE13}\x{FE55}\x{FF1A}]/u', strtolower( $slot ), 2 );
+		if ( ! is_array( $name ) || 1 === count( $name ) ) {
+			return is_array( $name );
+		}
+		$plain = (string) preg_replace( '/[^ -~]/', '', $name[0] );
+		if ( $plain === $name[0] ) {
+			return ! in_array( $plain, array( 'post', 'bricks', 'elementor', 'menu' ), true );
+		}
+		// Of another alphabet, but for the forms MySQL and MariaDB skip as if they were not there (measured, 23-12).
+		return 1 === preg_match( '/(?=[\p{Lu}\p{Ll}\p{Lo}])[^\p{Latin}\p{Common}\p{Inherited}\x{FB50}-\x{FEFF}]/u', $name[0] )
+			|| 0 === preg_match( '/^(?:p?o?s?t?|b?r?i?c?k?s?|e?l?e?m?e?n?t?o?r?|m?e?n?u?)$/', $plain );
 	}
 
 	/** A reviewer (TRANSLATE) on a post it may read, with no password, of a type the owner ticked: its translations, never its source. */
@@ -126,9 +144,10 @@ final class Authz {
 		return array_values( array_filter( is_array( $raw ) ? $raw : array(), 'is_string' ) );
 	}
 
-	/** Invited reviewers use the translation bar independently of the WordPress toolbar. */
+	/** Invited reviewers, and a builder's overlay, use the translation bar without the WordPress toolbar. */
 	public static function barEnabled(): bool {
 		return ( function_exists( 'is_admin_bar_showing' ) && is_admin_bar_showing() )
+			|| OverlayRequest::isOverlay()
 			|| ( class_exists( ReviewerInvite::class, false ) && ReviewerInvite::isMagicReviewer( get_current_user_id() ) );
 	}
 

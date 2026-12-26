@@ -24,6 +24,8 @@ final class Migration {
 		// Routes built before the hierarchical-CPT fix need one rebuild; on a
 		// fresh site the rebuild writes back exactly what it read.
 		'zl_routes_hierarchical_v1' => false,
+		// A type's permalink that names a taxonomy carries the term's translated slug (1.0).
+		'zl_routes_terms_v1'        => true,
 		// The terms' claim, materialized from the stamps the two term rungs above
 		// write. On a site with no terms it is one INSERT…SELECT that inserts nothing.
 		'zl_term_claims_v1'               => false,
@@ -33,7 +35,7 @@ final class Migration {
 		'zl_url_bases_v2'                 => true,
 		// The machine verdict, sealed on every source row under Extractor::MACHINE_RULE.
 		// On an empty strings table it is one indexed probe.
-		'zl_machine_sealed_v2'            => false,
+		'zl_machine_sealed_v3'            => false,
 		// Bounded batch prune of orphan/duplicate rows in `zl_routes_old`, kept for 0.12 sites.
 		'zl_routes_old_pruned_v1'         => true,
 		// What the loops of every page show, measured once and stored on the page

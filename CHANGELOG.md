@@ -10,6 +10,64 @@ All notable changes to **Zerø Lingua**. Format roughly follows
 
 ## [Unreleased]
 
+## [1.0.0-beta.4] — 2026-12-26
+
+- «Next» on the translation bar now goes to the text right after the one you just saved, in page order, without skipping any.
+- Opening a text from the «hidden» list puts the cursor in its field, so you can start typing.
+- The question before going live stays on screen until you answer it, also right after a save, and uses the same «Go live» wording as its button.
+- Review links open in languages that are not live yet, so a client can review before launch. The reviewer’s bar speaks the language they review. Once a link is created, «Copy link» is the main button. And whoever may edit only some pages can no longer reach, by naming it another way, the words another page keeps for itself.
+- Settings → content has a switch for each type of content and category you keep in the original, new entries included: every language shows it as written, nothing is asked to be translated, «all texts» shows it as «keep original», and search engines get one address. Importing from WPML turns it on for what WPML did not translate.
+- Bold, links and other formatting you place in a translation take whole words, unless the original formats part of a word.
+- «Category:» and «Tags:» on posts and products are translated on their own, once for the whole site, apart from the category names.
+- Adding a language also brings the translations of your plugins and themes, WooCommerce included, within minutes. Dates and times read in each language’s usual format («5 de marzo de 2026»), unless you chose a format of your own.
+- The first page after setup counts the menu’s texts from the first visit. A short text of a page that a longer one also contains, such as a title its description begins with, is listed to translate like any other, and the search of «all texts» finds a phrase that has a link, a line break or a hard space in it.
+- Fixed a page growing wider than the screen while editing with the WooCommerce mini-cart, and a PHP notice about translations loaded too early with WooCommerce.
+- Fixed translated pages answering 404 after a save when a visitor opened the site while it was still being written. Sites updating from beta.2 or beta.3 recover by themselves on the first visit after the update.
+- Links to a page whose original slug changes keep leading to its translation.
+- Pages built from many Etch components load them together again, with fewer database queries per visit.
+- «Test connection» in Settings → AI shows its answer again.
+- After pasting a paragraph, the bar tells you when its links and bold need words around them, and offers to put it back together as soon as it can.
+- A database hiccup or a full disk while a page is being prepared no longer leaves texts untranslated or a page answering 500: the site prepares it again on the next visit.
+- Moving the site to another domain, or running `wp search-replace`, refreshes the translated pages by itself.
+- AI translation in the background picks up where it was if the server stops it halfway.
+- Saving, and opening the bar, after leaving the page open for a day works. Without a connection, or once your session has ended, the bar and the console tell you and keep what you typed.
+- The closing line of WooCommerce emails arrives in the language of each email.
+- Pages with very long tables or many repeated blocks load much faster in translation.
+- Deleting a site from a Multisite network also deletes its compiled translation files.
+- Changes made directly in the database (phpMyAdmin, a database import) show on the site by themselves within about a minute, page cache included.
+- `wp search-replace` run on a Multisite network refreshes every site’s translations, also when the main site has no languages set up.
+- A snippet or plugin that hands WordPress an empty answer no longer breaks the REST API, a page or a list in the admin while Zerø Lingua is active.
+- On large sites with the search index on, a database hiccup no longer drops pages from the index or leaves it half built: it goes on by itself a minute later.
+- The review of every page after an update, and the daily clean-up of texts no longer in use, wait for the database when it does not answer, instead of taking the site for empty.
+- A page you keep to some languages stays out of the others also when the database fails while you change the site’s languages.
+- A translated page or category keeps its address when the database fails, or the server stops, while it is being saved, and moves to the new one by itself minutes later.
+- AI apps connected to the site stay connected when the database fails while one of them is signing in.
+- With Yoast SEO, the structured data of a translated page gives the address of that page and of its breadcrumbs, instead of the original’s.
+- With Yoast SEO, Rank Math, SEOPress and Slim SEO, the titles and descriptions they build by themselves come out in the language of the page, on search results and when sharing. Their own wording («Page not found», «Archives», «You searched for»), breadcrumbs and feed footer are now in the texts to translate.
+- EventON calendars come out in the language of the page, also the events that load when a visitor changes month or opens one: titles, subtitles, descriptions, labels, months and days. Click a label on the page («All Day») to translate it. What other plugins load without reloading the page (comments, products, search results) and the texts scripts write (buttons, notices, pop-ups) can be translated too: use the page with the bar open, and turn on what you want in «hidden». The usual answers of WooCommerce, wpDiscuz, Ajax Load More and FiboSearch come turned on. «hidden» also lists what loaded before you opened the bar, and leaves out what already came in the language of the page. Both have a switch in Settings → content → advanced.
+- In the console, a text you are writing is no longer lost when the connection drops while it is being saved, or when the list redraws as you type. If someone else changed that text meanwhile, you are told before yours takes its place; on the bar, saving another text leaves that one waiting until you save it from its own card.
+- Importing from WPML replaces the Bricks language switcher of WPML with Zerø Lingua’s, keeping its place and styles, and a new site takes the order of languages WPML had, with the original one first.
+- Addresses that carry a category or another term (`/shop/clothes/shirt/`, `/show/street/castaways/`) now carry its translated name in each language, also right after importing from WPML. The previous addresses redirect.
+- Translating on the page: a click on the space around a menu item opens its text, instead of a card with only its address. A title with quotes, apostrophes or measures («24×7») opens like any other, and the number left does not count the titles and categories you keep in the original. On a page that lists posts, a category, a search or a «not found» page, the toolbar opens the bar and says the same number, and a search keeps its words when the visitor changes language. Each menu label opens its own text, also when two are translated alike. Shift and click uses a button, a tab or a menu of the page without leaving the bar. Pages with hundreds of links or texts, such as a full calendar, are read whole. In «all texts» and «hidden», a text nobody reads on that page says «optional». «Only here» also works on the text of a custom field, in every builder: that page keeps words of its own, and the other pages with the same text keep the shared translation. The words of its own for a title your theme prints are given in «all texts», under «Page title». On a phone the toolbar keeps the Zerø Lingua button.
+- In the Bricks builder, the Zerø Lingua button moves beside an icon another plugin puts in the toolbar, instead of covering it.
+- A translation with other paragraphs, lists or bold than the original now shows on the page. Its quotes, apostrophes and dashes are curled where the original’s are. When you import from WPML, the check and the import name, with language and page, any translation that waits as a draft because it cannot be shown as it is. The check also names the pages with texts left to translate because their copy has other paragraphs. Lists the copy has in another order come in for you to review.
+- Importing from WPML also brings the date and time format of each language, the titles and descriptions written by hand in Yoast SEO and SEOPress, the files and texts of a custom field each language had of its own, and the languages each category existed in. When WPML had several translations of one text, the one on most pages is shown everywhere, and each page, title or menu item that had another keeps its own, also when WPML had left it as the original.
+
+## [1.0.0-beta.3] — 2026-12-21
+
+- Fixed oEmbed discovery endpoints (`/wp-json/oembed/1.0/embed` and `/wp-json/oembed/1.0/proxy`) and cross-language internal embeds returning 404 or source-language metadata on translated URLs, static front pages, query-ID links (`?page_id=`, `?p=`), and dedicated language domains, while continuing to reject offline languages and posts excluded from the requested language.
+
+## [1.0.0-beta.2] — 2026-12-20
+
+- Redesigned the browser stylesheet for the multilingual XML sitemap and sitemap index with the current Zerø Lingua palette, light and dark mode, live item count, and clearer hreflang badges.
+- Added `zero_lingua_register_texts()` for O(1) batch registration of static PHP strings without translation overhead, routed WPML string registration (`wpml_register_single_string` / `icl_register_string`) through the register-only path, and skipped redundant admin-page wiring and backfill collectors on `admin-ajax.php` requests.
+- Accelerated translated page rendering and reduced database and boot overhead: memoized language fallback chains and registry lookups, added fast paths across string extraction, inline HTML handling, kses sanitization and HTML seam segmentation, folded remaining route/recollect options into the single render prime query, and deferred non-page subsystems off `admin-ajax.php`, `wp-admin`, and anonymous front-end reads.
+- Eliminated two WooCommerce catalog N+1 query sources: skipped WooCommerce internal bookkeeping taxonomies (`product_visibility`, `product_type`) in `TaxonomyTranslator` and added an autoloaded presence flag + bounded single-query preload in `IdAliases`.
+- Added OPcache-compiled serving, route, retired-route and per-locale block-style packs (`Store\ServingPack`, `BlockStylesByLocale`) under `WP_LANG_DIR/zero-lingua/` with atomic generation-based invalidation, verbatim-first `HtmlSeam` lookup, nonce-resilient `PassMemo` hashing, lazy front-end seam loading, and target-language `ServedLinks` fast-exit, eliminating all Zerø Lingua SQL queries on warm translated pages without caching HTML or affecting WooCommerce dynamic behavior.
+- Further accelerated routing, SEO, WooCommerce, multilingual search, and the translation bar: memoized language host and currency maps, URL bases, home paths, and per-language post meta lookups; eliminated redundant `x-default` URL assembly, Store API N+1 post queries, front-end admin hook registration, and repeated JSON-LD / Store API priming when serving packs are active; and reduced DOM scans and layout thrashing in the translation bar and language banner.
+- Added secondary database indexes (`DB_VERSION 22`) on `zl_translations (lang, review, context)`, `zl_routes_old (post_id)`, and `zl_term_routes_old (term_id)` to eliminate full-table scans during serving-pack builds, review queues, and post/term deletion, and memoized `FulltextIndex::state()` per request.
+- Further accelerated block rendering, inline HTML, dynamic fields, and builder translators: added O(1) short-circuits in `RenderAdapter::elideRenderedBlock()`, `EtchFormat`, `GutenbergFormat`, `ClassicContent`, `NoTranslate`, `InlineHtml`, and `Elision`; skipped redundant `DynamicFields` and Bricks/Elementor pre-walks when serving packs cover the language; scoped `Switcher` to `render_block_etch/loop`; and deferred `TextGate` script filters until gettext corrections exist.
+
 ## [1.0.0-beta.1] — 2026-12-17
 
 - Before updating, back up your site and try the beta on staging. If you run a version older than 0.12.0, update to a 0.12 through 0.16 release first. Custom integrations should use the current `zero_lingua/…` hooks.

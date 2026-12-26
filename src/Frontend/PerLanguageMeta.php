@@ -27,6 +27,9 @@ final class PerLanguageMeta {
 	/** @var array<string,string> explicit/stored types for the listed keys (read in arm()). */
 	private array $types = array();
 
+	/** @var array<string,array{0:mixed,1:mixed}> "blog:post_id" => [raw wp_cache value, decoded MAP] */
+	private array $map_memo = array();
+
 	public function __construct( private readonly Context $context ) {}
 
 	/**
@@ -108,35 +111,20 @@ final class PerLanguageMeta {
 			return $value;
 		}
 		$post_id = is_numeric( $object_id ) ? (int) $object_id : 0;
-		$map     = get_post_meta( $post_id, self::MAP, true );
+		$map     = $this->mapFor( $post_id );
 		$lang    = $this->context->code();
-		$langs   = array_merge( array( $lang ), Registry::fallbacksFor( $lang ) );
+		$fbs     = Registry::fallbacksFor( $lang );
+		$langs   = array() === $fbs ? array( $lang ) : array_merge( array( $lang ), $fbs );
 		if ( '' !== $meta_key ) {
-			if ( is_array( $map ) && is_array( $map[ $meta_key ] ?? null ) ) {
-				foreach ( $langs as $code ) {
-					$values = $map[ $meta_key ][ $code ] ?? null;
-					$live   = is_array( $values ) && array() !== $values ? \ZeroLingua\LangMeta\Integrity::liveValues( $post_id, $meta_key, $this->types[ $meta_key ] ?? '', array_values( $values ) ) : array();
-					if ( array() !== $live ) {
-						return $live;
-					}
-				}
-			}
-			return $value;
+			$live = is_array( $map ) ? $this->liveFor( $post_id, $meta_key, $map[ $meta_key ] ?? null, $langs ) : array();
+			return array() !== $live ? $live : $value;
 		}
 		// Every key: the stored rows, each listed key's in this language (or its fallback), serialized as stored.
 		$own = array();
 		foreach ( is_array( $map ) ? array_intersect_key( $map, $this->keys ) : array() as $key => $by_lang ) {
-			if ( ! is_array( $by_lang ) ) {
-				continue;
-			}
-			foreach ( $langs as $code ) {
-				if ( is_array( $by_lang[ $code ] ?? null ) && array() !== $by_lang[ $code ] ) {
-					$live = \ZeroLingua\LangMeta\Integrity::liveValues( $post_id, (string) $key, $this->types[ (string) $key ] ?? '', array_values( $by_lang[ $code ] ) );
-					if ( array() !== $live ) {
-						$own[ $key ] = array_map( 'maybe_serialize', $live );
-						break;
-					}
-				}
+			$live = $this->liveFor( $post_id, (string) $key, $by_lang, $langs );
+			if ( array() !== $live ) {
+				$own[ $key ] = array_map( 'maybe_serialize', $live );
 			}
 		}
 		if ( array() === $own ) {
@@ -144,5 +132,39 @@ final class PerLanguageMeta {
 		}
 		$all = array_replace( (array) MetaReadGate::readingSource( static fn(): mixed => get_post_meta( $post_id ) ), $own );
 		return $single ? array( $all ) : $all; // WordPress hands a single read [0]
+	}
+
+	/**
+	 * @param list<string> $langs
+	 * @return list<mixed>
+	 */
+	private function liveFor( int $post_id, string $key, mixed $by_lang, array $langs ): array {
+		if ( ! is_array( $by_lang ) ) {
+			return array();
+		}
+		foreach ( $langs as $code ) {
+			$values = $by_lang[ $code ] ?? null;
+			$live   = is_array( $values ) && array() !== $values ? \ZeroLingua\LangMeta\Integrity::liveValues( $post_id, $key, $this->types[ $key ] ?? '', array_values( $values ) ) : array();
+			if ( array() !== $live ) {
+				return $live;
+			}
+		}
+		return array();
+	}
+
+	private function mapFor( int $post_id ): mixed {
+		$cached = $post_id > 0 && function_exists( 'wp_cache_get' ) ? wp_cache_get( $post_id, 'post_meta' ) : false;
+		if ( ! is_array( $cached ) ) {
+			return get_post_meta( $post_id, self::MAP, true );
+		}
+		if ( ! isset( $cached[ self::MAP ][0] ) ) {
+			return '';
+		}
+		$raw = $cached[ self::MAP ][0];
+		$key = ( function_exists( 'get_current_blog_id' ) ? (int) get_current_blog_id() : 0 ) . ':' . $post_id;
+		if ( isset( $this->map_memo[ $key ] ) && $this->map_memo[ $key ][0] === $raw ) {
+			return $this->map_memo[ $key ][1];
+		}
+		return ( $this->map_memo[ $key ] = array( $raw, is_array( $raw ) ? $raw : maybe_unserialize( $raw ) ) )[1];
 	}
 }

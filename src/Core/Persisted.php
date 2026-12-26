@@ -74,6 +74,9 @@ final class Persisted {
 	// moves a base and on no other request.
 	public const URL_BASES_RULES   = 'zl_url_bases_rules';
 	public const SEAM_GEN          = 'zl_seam_gen';
+	// The compiled OPcache serving pack's generation (Store\ServingPack): replaced on every
+	// translation, source-lock, gate or membership write so compiled files never outlive a row.
+	public const SERVING_GEN       = 'zl_serving_gen';
 
 	// Collection stamps: «the hashes I have already collected for this surface».
 	public const SITESTRINGS_STAMP     = 'zl_sitestrings_stamp';
@@ -101,11 +104,20 @@ final class Persisted {
 	// Strings registered from code UNDER A GROUP (`zero_lingua_text( $text, $group )`):
 	// group => hash, the write suppression of those registrations. Not the sweep's index.
 	public const CODE_GROUPS           = 'zl_code_groups';
+	/** What appears after the page is served and is translated (Live\LiveTexts). */
+	public const LIVE_TEXTS            = 'zl_live_texts';
+	// Batch signatures already registered via zero_lingua_register_texts() (Frontend\CodeStrings); autoloaded and bounded.
+	public const CODE_BATCHES          = 'zl_code_batches';
+	// The usual date and time formats of the site's own language, as its language pack has them (Frontend\SiteFormats).
+	public const USUAL_FORMATS         = 'zl_usual_formats';
 	// What this site has ever restricted: whether zl_post_absent has rows, and
 	// whether any post or term carries `_zl_langs` or `_zl_written_in` (Store\PostAbsent).
 	// AUTOLOADED and seeded by the Upgrader, because the serving guard, the listings and
 	// the menus read it on every request and a site that restricts nothing must pay nothing.
 	public const POST_ABSENT_ON        = 'zl_post_absent_on';
+	// Whether zl_id_aliases holds any retired WPML ids (Store\IdAliases): autoloaded 0/1 so
+	// sites without aliases skip every canonical_id query (and migrated sites preload once).
+	public const ID_ALIASES_ON         = 'zl_id_aliases_on';
 	// The written-language detector's AUTOMATIC MODE (Detect\AutoMode): off on every
 	// install, new or upgraded, until the owner turns it on. It only ever announces a
 	// candidate for the role swap; «only in L» is never automatic.
@@ -318,9 +330,11 @@ final class Persisted {
 	// hook no longer exists lingers in the cron array forever, and deactivation is
 	// not guaranteed to have run — a plugin can be deleted without it.
 	public const REBUILD_ROUTES     = 'zl_rebuild_routes';
+	public const RETRY              = 'zl_retry'; // and the option of the same name
 	public const PRUNE_CODE_STRINGS = 'zl_prune_code_strings';
 	public const RECOLLECT          = 'zl_recollect';
 	public const AI_QUEUE_RUN       = 'zl_ai_queue_run';
+	public const AI_QUEUE_WATCH     = 'zl_ai_queue_watch';
 	public const SEAM_SWEEP_RUN     = 'zl_seam_sweep_run';
 	public const HISTORY_PRUNE_RUN  = 'zl_history_prune_run';
 	public const SEARCH_SIZE_RUN    = 'zl_search_size_run';
@@ -330,6 +344,7 @@ final class Persisted {
 	public const DETECT_AUTO_RUN    = 'zl_detect_auto_run';
 	public const SHOWN_SWEEP_RUN    = 'zl_shown_sweep_run';
 	public const SETUP_PACKS        = 'zl_setup_packs';
+	public const EXTENSION_PACKS    = 'zl_extension_packs';
 	public const TERM_ROUTES_CURSOR = 'zl_term_routes_cursor';
 	public const WPML_DELETE_RUN     = 'zl_wpml_delete_run';
 	public const PRINTED_SWEEP_RUN   = 'zl_printed_sweep_run';
@@ -390,6 +405,7 @@ final class Persisted {
 		self::TERM_ROUTES_GEN      => 'the term-route cache generation counter',
 		self::URL_BASES_RULES      => 'the signature of the default-language URL bases the rewrite rules were last flushed with (Routing\\DefaultBases)',
 		self::SEAM_GEN             => 'the HTML seam memo\'s generation: replaced by every translation purge, so no memoized pass outlives a row it read (Seam\\PassMemo)',
+		self::SERVING_GEN          => 'the OPcache serving pack\'s generation: replaced by every served translation, gate or membership write so compiled language files stay fresh (Store\\ServingPack)',
 		self::SITESTRINGS_STAMP    => 'collection stamp: site strings already seen',
 		self::LOOPS_STAMP          => 'collection stamp: loop strings already seen',
 		self::OPTION_FIELD_HASHES  => 'collection stamp: option-page field hashes already seen',
@@ -405,8 +421,12 @@ final class Persisted {
 		self::WPML_BRIDGE          => 'whether the WPML API bridge answers WPML\'s filters and functions (off by default)',
 		self::WPML_STRING_NAMES    => 'the strings WPML registered under a name, context => name => text, copied by the WPML import: the bridge answers a name with its registered text\'s translation (Compat\\WpmlBridge)',
 		self::SWITCHER_KEEP_QUERY  => 'the query parameters the language switcher keeps when it points at this page in another language, the site owner\'s own configuration or WPML\'s, copied at the import (Frontend\\SwitcherQuery)',
+		self::LIVE_TEXTS           => 'editor choice: the script texts and answer fields translated after the page is served, and the last failures (Live\\LiveTexts)',
 		self::CODE_GROUPS          => 'collection stamp: strings registered from code under a group, group => hash (Frontend\\CodeStrings); never swept',
+		self::CODE_BATCHES         => 'collection stamp: batch signatures registered via zero_lingua_register_texts(), autoloaded and bounded (Frontend\\CodeStrings)',
+		self::USUAL_FORMATS        => 'the locale of the site and its usual date and time formats, read from its language pack; autoloaded, rebuilt when the locale changes (Frontend\\SiteFormats)',
 		self::POST_ABSENT_ON       => 'what this site has restricted, as bits: zl_post_absent has rows, some object carries _zl_langs, _zl_written_in or _zl_lang_redirects — autoloaded so an unrestricted site reads nothing (Store\\PostAbsent)',
+		self::ID_ALIASES_ON        => 'whether zl_id_aliases holds any retired WPML ids (0/1, autoloaded) so sites without aliases pay zero canonical_id queries (Store\\IdAliases)',
 		self::DETECT_AUTO          => 'the written-language detector\'s automatic mode: 0 on every install, new or upgraded, until the owner turns it on; it only announces candidates for the role swap (Detect\\AutoMode)',
 		self::DETECT_NOTICE        => 'the one-time notice offering automatic mode: the offer, the figures of the last scan and what the owner dismissed (Admin\\DetectAutoNotice)',
 		self::DETECT_SCAN          => 'the written-language scan the owner launched: the kind it walks, its cursor and how many objects it judged; gone when it finishes (Detect\\Scan)',
@@ -430,6 +450,7 @@ final class Persisted {
 		self::IDENTITY_NOTICE      => 'the identity re-key\'s wp-admin notice: texts set aside, rows that could not be moved, and the pair an administrator dismissed (Admin\\IdentityNotice)',
 		self::SOURCE_ASK           => 'the source language a fresh install proposed, until an administrator answers the wp-admin notice (Source\\SourceAsk)',
 		self::SETUP_PACKS          => 'WordPress\' language the setup card still owes: its pack, the WPLANG it found, its tries; gone when done, overruled, dismissed or the pack is there (Setup\\Packs)',
+		self::RETRY                => 'the posts, terms and changed texts whose addresses a failed read left for a minute later, with their tries; gone when done (Core\\Retry)',
 		self::TERM_ROUTES_CURSOR   => 'the last term the term-routes sweep reached, while it runs by tandas (Routing\\TermRoutesCollector::rebuildUntil)',
 		self::SETUP                => 'the first-run setup of a fresh install: the card owed (the engine sleeps), then the first language until it is shown to visitors (Setup\\Setup)',
 		self::FRESH_VER            => 'the plugin version recorded on fresh setup completion so the launcher skips the What is new card on that version (Setup\\Setup, Admin\\SettingsPage)',
@@ -470,6 +491,7 @@ final class Persisted {
 		'zl_admin_label_titles_v1' => 'pre-0.12 admin-label title purge, retired in 1.0; nothing writes it any more, sites still carry it',
 		'zl_field_sources_v1'      => 'pre-0.12 storage field ownership backfill, retired in 1.0; nothing writes it any more, sites still carry it',
 		'zl_machine_sealed_v1'     => 'pre-0.12 rule-1 machine verdict seal, retired in 1.0; nothing writes it any more, sites still carry it',
+		'zl_machine_sealed_v2'     => 'the rule-2 machine verdict seal, before JSON was one (1.0.0-beta.4); nothing writes it any more, sites still carry it',
 		'zl_seo_store_repair_v1'   => 'pre-0.12 SEO store repair pass, retired in 1.0; nothing writes it any more, sites still carry it',
 	);
 
@@ -543,9 +565,11 @@ final class Persisted {
 	 */
 	public const EVENTS = array(
 		self::REBUILD_ROUTES     => 'the deferred route rebuild',
+		self::RETRY              => 'the addresses a failed read left for later, a minute apart while any is left (Core\\Retry)',
 		self::PRUNE_CODE_STRINGS => 'the code-string retirement sweep',
 		self::RECOLLECT          => 'the re-collect batch runner',
 		self::AI_QUEUE_RUN       => 'the AI work queue runner (re-arms itself while jobs remain)',
+		self::AI_QUEUE_WATCH     => 'the AI work queue after a step whose process died',
 		self::SEAM_SWEEP_RUN     => 'the seam sweep\'s runs on WP-cron: a few posts each, a minute apart until the pass ends, then daily (Seam\\StaleSweep)',
 		self::SEARCH_SIZE_RUN    => 'the daily measure of how much text a search reads in each language (Search\\SearchSize)',
 		self::HISTORY_PRUNE_RUN  => 'the daily prune of the translations\' history and of the orphan source texts, a minute apart while a pass lasts (Core\\HistoryPrune)',
@@ -555,6 +579,7 @@ final class Persisted {
 		self::DETECT_AUTO_RUN    => 'the automatic mode\'s role swaps, run on WP-cron and not in the request that heard them (re-arms itself while one waits; Detect\\RoleSwap)',
 		self::SHOWN_SWEEP_RUN    => 'the walk that measures again what the loops of every page show, and the queued pages, a batch of each per round for up to 20 s: armed when a loop preset, a Bricks global query, posts_per_page or the languages change, at activation (asleep, when the setup card is closed), or when a request leaves pages for it (re-arms itself while either lasts, and an administrator\'s page arms it again when it is gone; Admin\\LoopShown)',
 		self::SETUP_PACKS        => 'WordPress\' language packs and its own language after the setup card, off the request that answered it, tried again 1, 4 and 16 minutes later (Setup\\Packs::run)',
+		self::EXTENSION_PACKS    => 'the plugins\' and themes\' language packs, once, after a language\'s WordPress pack arrives (Lang\\LanguagePacks::extensions)',
 		self::WPML_DELETE_RUN     => 'deletes, a batch per round, the WPML copies a kept import\'s close had set in the Trash and apart (re-arms itself while some are left; Wpml\\Confirm)',
 		self::PRINTED_SWEEP_RUN   => 'measures published pages without `_zl_printed` in small WP-cron batches (PrintedSweep\\PrintedSweep)',
 		self::SEARCH_FULLTEXT_RUN => 'builds or updates the optional FULLTEXT search index in WP-cron batches (Search\\FulltextIndex)',

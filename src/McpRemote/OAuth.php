@@ -599,7 +599,7 @@ final class OAuth {
 
 	/** Scoped editorial styling for the wp-admin OAuth consent card (0 B everywhere else). */
 	public static function enqueueConsentStyle(): void {
-		$css = '.zloauth{--surface:#FBF9F3;--ink:#1B1813;--on-ink:#F4F0E8;--fg:#46443c;--fg-muted:#787368;--line:#E4DDCE;--clay:#6E3050;max-inline-size:540px;margin:28px auto;padding:32px 32px 24px;background:var(--surface);border:1px solid var(--line);border-radius:14px;box-shadow:0 1px 2px rgba(120,110,95,.06);font-family:"Outfit",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:var(--fg);-webkit-font-smoothing:antialiased}'
+		$css = '.zloauth{--surface:#FFFFFF;--ink:#151314;--on-ink:#FFFFFF;--fg:#3F3B3D;--fg-muted:#625B5D;--line:#E3E3DF;--clay:#6E3050;max-inline-size:540px;margin:28px auto;padding:32px 32px 24px;background:var(--surface);border:1px solid var(--line);border-radius:14px;box-shadow:0 1px 2px rgba(21,19,20,.05);font-family:"Outfit",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:var(--fg);-webkit-font-smoothing:antialiased}'
 			. '.zloauth *,.zloauth *::before,.zloauth *::after{box-sizing:border-box}'
 			. '.zloauth__brand{display:flex;align-items:center;gap:10px;margin-block-end:20px}'
 			. '.zloauth__seal{display:inline-flex;align-items:center;justify-content:center;inline-size:28px;block-size:28px;border-radius:7px;background:var(--clay);color:#FFF8FB;font-size:14px;font-weight:500;flex:none}'

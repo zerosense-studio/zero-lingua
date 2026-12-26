@@ -140,6 +140,12 @@ final class SourceRows {
 		}
 	}
 
+	/** Read a source text already loaded by primeSourceRows(), or null when absent/unprimed. */
+	public function primedSource( string $hash ): ?string {
+		$row = $this->state->source_rows[ $hash ] ?? null;
+		return is_array( $row ) ? $row['source_text'] : null;
+	}
+
 	/** Would upsertSource() with these arguments change nothing? */
 	public function sourceRowHolds( string $hash, string $source, bool $global, int $producer ): bool {
 		$row = $this->state->source_rows[ $hash ] ?? false;

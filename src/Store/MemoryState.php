@@ -10,6 +10,7 @@ declare(strict_types=1);
 
 namespace ZeroLingua\Store;
 
+use ZeroLingua\Core\Persisted;
 use ZeroLingua\Translate\Extractor;
 use ZeroLingua\Translate\Hasher;
 use ZeroLingua\Translate\IdentityRekey;
@@ -69,6 +70,9 @@ final class MemoryState {
 	 */
 	public array $served_texts = array();
 
+	/** @var array<string,?string> `lang|hash|slot:…` => that row's own text, null when it has none; unlike $cache, nothing is inherited here */
+	public array $own = array();
+
 	/**
 	 * Posts the render said it is about to print and nobody has primed yet — see
 	 * expectPosts(). Post id => true, in arrival order.
@@ -91,6 +95,9 @@ final class MemoryState {
 	/** @var array<string,int[]> hash => owning post ids, memoized per request. */
 	public array $owners_memo = array();
 
+	/** @var array<string,array<string,true>> kind and id => the hashes it lists (Ownership::lists()) */
+	public array $listed = array();
+
 	/** @var array<string,array<int,array{url:string,review:string}>> `lang|hash` => mark => row, per request */
 	public array $link_memo = array();
 
@@ -108,10 +115,12 @@ final class MemoryState {
 			$this->raw           = array();
 			$this->orders        = array();
 			$this->served_texts  = array();
+			$this->own           = array();
 			$this->expected      = array();
 			$this->global_memo   = array();
 			$this->source_rows   = array();
 			$this->owners_memo   = array();
+			$this->listed        = array();
 			$this->link_memo     = array();
 			$this->rekey_pending = null;
 			$this->blog_id       = $bid;
@@ -183,6 +192,17 @@ final class MemoryState {
 	 */
 	public static function forget( string $key ): void {
 		wp_cache_set( $key, self::DIRTY, self::GROUP, self::DIRTY_TTL );
+		ServingPack::bump();
+	}
+
+	/** Every text and every gate the caches hold is of before (PackLook::expire()). */
+	public static function flush(): void {
+		update_option( Persisted::GATE_GENERATION, bin2hex( random_bytes( 8 ) ), true );
+		if ( function_exists( 'wp_cache_supports' ) && wp_cache_supports( 'flush_group' ) ) {
+			wp_cache_flush_group( self::GROUP );
+		} elseif ( function_exists( 'wp_using_ext_object_cache' ) && wp_using_ext_object_cache() ) {
+			wp_cache_flush();
+		}
 	}
 
 	/**
@@ -326,6 +346,26 @@ final class MemoryState {
 	 */
 	public static function hasTextSql( string $col = 'text' ): string {
 		return "{$col} <> ''";
+	}
+
+	/**
+	 * Did the read just made fail? Its empty answer is then not «nothing there»: ask before the next query.
+	 *
+	 * @phpstan-impure
+	 */
+	public static function readFailed(): bool {
+		global $wpdb;
+		return '' !== (string) ( $wpdb->last_error ?? '' );
+	}
+
+	/**
+	 * How many statements have failed in this request, core's own list: two answers around a stretch of reads say
+	 * whether one of them did.
+	 *
+	 * @phpstan-impure
+	 */
+	public static function failures(): int {
+		return count( (array) ( $GLOBALS['EZSQL_ERROR'] ?? array() ) );
 	}
 
 	/** Comma-separated SQL placeholders for IN() clauses. */

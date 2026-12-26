@@ -45,10 +45,14 @@ final class LangMeta {
 	/**
 	 * Append a plain-language post state on edit.php when a post has a missing/trashed file.
 	 *
-	 * @param array<string,string> $states
-	 * @return array<string,string>
+	 * @param mixed $states array<string,string>
+	 * @param mixed $post   \WP_Post
+	 * @return mixed
 	 */
-	public function postStates( array $states, \WP_Post $post ): array {
+	public function postStates( $states, $post ) {
+		if ( ! is_array( $states ) || ! $post instanceof \WP_Post ) {
+			return $states;
+		}
 		if ( null === $this->screen_broken ) {
 			$posts = (array) ( $GLOBALS['wp_query']->posts ?? array() );
 			$ids   = array_values(
@@ -92,10 +96,14 @@ final class LangMeta {
 	/**
 	 * Show where an attachment is used as a per-language version in the Media Library modal/screen.
 	 *
-	 * @param array<string,array<string,mixed>> $fields
-	 * @return array<string,array<string,mixed>>
+	 * @param mixed $fields     array<string,array<string,mixed>>
+	 * @param mixed $attachment \WP_Post
+	 * @return mixed
 	 */
-	public function attachmentUses( array $fields, \WP_Post $attachment ): array {
+	public function attachmentUses( $fields, $attachment ) {
+		if ( ! is_array( $fields ) || ! $attachment instanceof \WP_Post ) {
+			return $fields;
+		}
 		$uses = Integrity::usesOf( $attachment->ID );
 		if ( array() === $uses ) {
 			return $fields;

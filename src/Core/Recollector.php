@@ -11,6 +11,7 @@ namespace ZeroLingua\Core;
 
 use ZeroLingua\Blocks\BlockFormats;
 use ZeroLingua\Bricks\Frontier;
+use ZeroLingua\Store\MemoryState;
 use ZeroLingua\Store\StringMembership;
 use ZeroLingua\Translate\HomeRekey;
 use ZeroLingua\Translate\MembershipCollector;
@@ -34,7 +35,7 @@ final class Recollector {
 	 * a field door, SEO meta, title/excerpt rules); the frontier's tables are fingerprinted. Fold into
 	 * the current value only while no release stamps it yet.
 	 */
-	public const SHAPE_VERSION = 15; // 15: Etch component array/JSON props + data-zl-text-* attributes across builders
+	public const SHAPE_VERSION = 16; // 16: an SEO plugin's own post meta (DynamicFields::SEO_META) and a builder's document are no field
 
 	/** Posts per query. */
 	public const BATCH = 50;
@@ -82,8 +83,11 @@ final class Recollector {
 	}
 
 	public function register(): void {
-		// Arm on every request, cheaply: one autoloaded option against a constant.
-		$this->armIfShapeChanged();
+		// Arm on non-AJAX requests: admin-ajax.php never runs the pass and must not reload
+		// alloptions or query recollect state on every frontend/plugin AJAX hit.
+		if ( ! function_exists( 'wp_doing_ajax' ) || ! wp_doing_ajax() ) {
+			$this->armIfShapeChanged();
+		}
 		add_action( 'admin_init', array( $this, 'runFromAdmin' ) );
 		add_action( self::EVENT, array( $this, 'runFromCron' ) );
 	}
@@ -300,6 +304,9 @@ final class Recollector {
 					break; // the step before the first post is not finished: the next run goes on with it
 				}
 				$ids    = $this->nextIds( $cursor );
+				if ( null === $ids ) {
+					break; // the database did not answer: the next run asks again from the same post
+				}
 				if ( array() === $ids ) {
 					// The universe is done — and the shape is stamped last, after the step that
 					// hangs from completion has answered, so a fatal inside that step leaves the
@@ -543,12 +550,16 @@ final class Recollector {
 	/**
 	 * The membership universe, above the cursor: every post type that owns a row, the public types and the
 	 * block/template types, in any status but trash and auto-draft (the collectors refuse those anyway).
+	 * Null when a read failed: an unread list is not the end of it.
 	 *
-	 * @return array<int,int>
+	 * @return array<int,int>|null
 	 */
-	private function nextIds( int $cursor ): array {
+	private function nextIds( int $cursor ): ?array {
 		global $wpdb;
 		$types = $this->universeTypes();
+		if ( null === $types ) {
+			return null;
+		}
 		$in    = implode( ',', array_fill( 0, count( $types ), '%s' ) );
 		$where = "post_type IN ({$in}) AND post_status NOT IN ('trash', 'auto-draft')";
 		if ( 0 === self::step()['total'] ) {
@@ -560,21 +571,26 @@ final class Recollector {
 			$cursor,
 			...array_merge( $types, array( self::BATCH ) )
 		);
-		return array_map( 'intval', (array) $wpdb->get_col( $sql ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+		$ids = (array) $wpdb->get_col( $sql ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+		return MemoryState::readFailed() ? null : array_map( 'intval', $ids );
 	}
 
 	/**
 	 * The post types the pass walks, asked once per runner: membership's own (MembershipCollector::postTypes()),
-	 * plus every type that has a row in zl_string_post — one DISTINCT over the join.
+	 * plus every type that has a row in zl_string_post — one DISTINCT over the join. Null when it failed.
 	 *
-	 * @return array<int,string>
+	 * @return array<int,string>|null
 	 */
-	private function universeTypes(): array {
+	private function universeTypes(): ?array {
 		if ( null !== $this->types ) {
 			return $this->types;
 		}
 		$types = MembershipCollector::postTypes();
-		foreach ( ( new StringMembership() )->heldPostTypes() as $type ) {
+		$held  = ( new StringMembership() )->heldPostTypes();
+		if ( MemoryState::readFailed() ) {
+			return null;
+		}
+		foreach ( $held as $type ) {
 			if ( is_string( $type ) && '' !== $type ) {
 				$types[] = $type;
 			}

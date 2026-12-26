@@ -58,6 +58,7 @@ use ZeroLingua\Routing\TermRoutesCollector;
 use ZeroLingua\Routing\UrlBases;
 use ZeroLingua\Security\Authz;
 use ZeroLingua\Seo\BricksPageSettings;
+use ZeroLingua\Seo\FlatTemplates;
 use ZeroLingua\Seo\MetaCollector;
 use ZeroLingua\Seo\SiteTemplates;
 use ZeroLingua\Store\Routes;
@@ -119,7 +120,7 @@ final class NonFrontWiring {
 		?WooAttributes $woo_attributes,
 		?\ZeroLingua\Woo\SettingsText $woo_settings,
 		SiteStrings $site_strings,
-		?SiteTemplates $seo_templates,
+		SiteTemplates|FlatTemplates|null $seo_templates,
 		?Router $router,
 		?RenderAdapter $render_adapter,
 		bool $dormant,
@@ -135,8 +136,11 @@ final class NonFrontWiring {
 		\Closure $hub_fn,
 		\Closure $wire_chrome_fn
 	): array {
+		$ajax = wp_doing_ajax();
 		TranslationWrite::shortcodesRun( 'shortcode_exists' );
-		add_action( 'init', array( BuilderProbe::class, 'probeIfChanged' ), 11 );
+		if ( ! $ajax ) {
+			add_action( 'init', array( BuilderProbe::class, 'probeIfChanged' ), 11 );
+		}
 		( new WpmlCompat() )->register();
 		$authz                 = $authz_fn();
 		$membership            = $membership_fn();
@@ -155,8 +159,10 @@ final class NonFrontWiring {
 		$ai_translator         = new AiTranslator( $tm, $ai_client, $ai_settings, $glossary, $registry, $extractor, $license );
 		$io                    = new TranslationIo( $tm, $registry, $glossary );
 		( new UpdateChecker() )->register();
-		( new PluginRowNote() )->register();
-		( new LicenseRoutes( $license ) )->register();
+		if ( ! $ajax ) {
+			( new PluginRowNote() )->register();
+			( new LicenseRoutes( $license ) )->register();
+		}
 		$license->register();
 
 		$hub             = null;
@@ -179,21 +185,23 @@ final class NonFrontWiring {
 			}
 			( new CachePurge( $registry, $tm ) )->register();
 			( new \ZeroLingua\Seam\StaleSweep( $tm, $extractor, $hasher ) )->register();
-			$hub = $hub_fn();
-			( new HistoryPrune( $tm, static function () use ( $hub, $taxonomies, $loops ): array {
+			$hub = $ajax ? null : $hub_fn();
+			( new HistoryPrune( $tm, static function () use ( $hub_fn, $taxonomies, $loops ): array {
 				$filters = $GLOBALS['wp_filter']['wp_get_nav_menu_items'] ?? null;
 				unset( $GLOBALS['wp_filter']['wp_get_nav_menu_items'] );
 				try {
-					return array_merge( $hub->claimedElsewhere(), $taxonomies->allStrings(), array_keys( $loops->units() ) );
+					return array_merge( $hub_fn()->claimedElsewhere(), $taxonomies->allStrings(), array_keys( $loops->units() ) );
 				} finally {
 					if ( null !== $filters ) {
 						$GLOBALS['wp_filter']['wp_get_nav_menu_items'] = $filters;
 					}
 				}
 			} ) )->register();
-			$language_notice = new \ZeroLingua\Admin\LanguageNotice( $registry, $verdicts, $content_languages );
-			$language_notice->register();
-			$settings = new Settings( $registry, $routes_collector, $ai_settings, $glossary, $tm, $url_bases );
+			if ( ! $ajax ) {
+				$language_notice = new \ZeroLingua\Admin\LanguageNotice( $registry, $verdicts, $content_languages );
+				$language_notice->register();
+				$settings = new Settings( $registry, $routes_collector, $ai_settings, $glossary, $tm, $url_bases );
+			}
 			$ai_queue = new AiQueue(
 				$ai_translator,
 				$ai_settings,
@@ -212,42 +220,47 @@ final class NonFrontWiring {
 				static fn( array $texts, string $from, string $to, bool $unattended = false ): array => $ai_translator->draftTexts( $texts, $from, $to, null, false, $unattended )['texts'],
 				static fn(): bool => $ai_settings->autoApprove()
 			) )->register();
-			$text_corrections = new \ZeroLingua\Translate\TextCorrections( $registry, $tm, $extractor, $hasher, new CachePurge( $registry, $tm ) );
-			$text_catalog     = new \ZeroLingua\Translate\TextCatalog( $registry, $tm, $hasher );
-			$ai_queue->useTexts( new \ZeroLingua\Translate\TextsAi( $text_corrections, $ai_settings, static fn( array $texts, string $from, string $to ): array => $ai_translator->draftTexts( $texts, $from, $to, null, true ) ) );
-			$panel_surface = new \ZeroLingua\RestApi\PanelSurface(
-				static function () use ( $hub, $collector, $extractor, $routes_collector, $status, $registry, $ai_translator, $loops, $tm, $hasher, $resolver, $term_routes_collector, $authz, $taxonomies, $menus, $ws_forms, $settings, $membership, $content_languages, $ai_settings, $avail, $ai_queue ): array {
-					$review_queue = new \ZeroLingua\RestApi\ReviewQueueRoutes( $authz, $tm, $extractor, $registry, new \ZeroLingua\RestApi\PanelRows( $tm, $registry, $avail ), $hub );
-					$tombstones   = new \ZeroLingua\RestApi\TombstoneRoutes( $tm, $extractor, $authz, $registry );
-					$panel_routes = new PanelRoutes( $hub, $collector, $extractor, $routes_collector, $status, $registry, $ai_translator, $loops, $tm, $hasher, $resolver, $term_routes_collector, $authz, $taxonomies, $menus, $ws_forms, $ai_queue, $settings, $avail, $review_queue, $tombstones );
-					$set_routes   = new \ZeroLingua\Selector\SetRoutes(
-						new \ZeroLingua\Selector\Units( $hub, $panel_routes->repaint, $status, $tm, $membership, $loops, $ws_forms, $extractor, $registry, $content_languages ),
-						$panel_routes->repaint,
-						$panel_routes->items,
-						$hub,
-						$status,
-						$tm,
-						$authz,
-						$ai_translator,
-						$ai_settings,
-						$ai_queue,
-						$extractor,
-						$routes_collector,
-						$term_routes_collector
-					);
-					return array( $panel_routes, $set_routes );
-				},
-				static fn( PanelRoutes $panel_routes, \ZeroLingua\Selector\SetRoutes $set_routes ): array => array(
-					new McpRoutes( $panel_routes, $panel_routes->items, $panel_routes->save, $panel_routes->approval, $license, $hub, $status, $loops, $membership, $tm, $set_routes, $settings, $registry ),
-					new SettingsRoutes( $settings, $ai_settings, $glossary, $io, $authz ),
-					new \ZeroLingua\RestApi\TextsRoutes( $text_catalog, $text_corrections, new \ZeroLingua\Translate\TextPo( $text_catalog, $text_corrections ), $registry, $ai_queue, $license ),
-					$panel_routes->tombstones ?? new \ZeroLingua\RestApi\TombstoneRoutes( $tm, $extractor, $authz, $registry ),
-					$panel_routes->review_queue ?? new \ZeroLingua\RestApi\ReviewQueueRoutes( $authz, $tm, $extractor, $registry, new \ZeroLingua\RestApi\PanelRows( $tm, $registry, $avail ), $hub ),
-					new \ZeroLingua\RestApi\PanelMediaRoutes(),
-					new \ZeroLingua\RestApi\QualityRoutes( $authz, $tm, $ai_client, $ai_settings, $license, $registry, $glossary ),
-				)
-			);
-			$panel_surface->register();
+			if ( ! $ajax && null !== $settings ) {
+				$text_corrections = new \ZeroLingua\Translate\TextCorrections( $registry, $tm, $extractor, $hasher, new CachePurge( $registry, $tm ) );
+				$text_catalog     = new \ZeroLingua\Translate\TextCatalog( $registry, $tm, $hasher );
+				$ai_queue->useTexts( new \ZeroLingua\Translate\TextsAi( $text_corrections, $ai_settings, static fn( array $texts, string $from, string $to ): array => $ai_translator->draftTexts( $texts, $from, $to, null, true ) ) );
+				$panel_surface = new \ZeroLingua\RestApi\PanelSurface(
+					static function () use ( $hub_fn, $collector, $extractor, $routes_collector, $status, $registry, $ai_translator, $loops, $tm, $hasher, $resolver, $term_routes_collector, $authz, $taxonomies, $menus, $ws_forms, $settings, $membership, $content_languages, $ai_settings, $avail, $ai_queue ): array {
+						$hub          = $hub_fn();
+						$review_queue = new \ZeroLingua\RestApi\ReviewQueueRoutes( $authz, $tm, $extractor, $registry, new \ZeroLingua\RestApi\PanelRows( $tm, $registry, $avail ), $hub );
+						$tombstones   = new \ZeroLingua\RestApi\TombstoneRoutes( $tm, $extractor, $authz, $registry );
+						$panel_routes = new PanelRoutes( $hub, $collector, $extractor, $routes_collector, $status, $registry, $ai_translator, $loops, $tm, $hasher, $resolver, $term_routes_collector, $authz, $taxonomies, $menus, $ws_forms, $ai_queue, $settings, $avail, $review_queue, $tombstones );
+						$set_routes   = new \ZeroLingua\Selector\SetRoutes(
+							new \ZeroLingua\Selector\Units( $hub, $panel_routes->repaint, $status, $tm, $membership, $loops, $ws_forms, $extractor, $registry, $content_languages ),
+							$panel_routes->repaint,
+							$panel_routes->items,
+							$hub,
+							$status,
+							$tm,
+							$authz,
+							$ai_translator,
+							$ai_settings,
+							$ai_queue,
+							$extractor,
+							$routes_collector,
+							$term_routes_collector
+						);
+						return array( $panel_routes, $set_routes );
+					},
+					static fn( PanelRoutes $panel_routes, \ZeroLingua\Selector\SetRoutes $set_routes ): array => array(
+						new McpRoutes( $panel_routes, $panel_routes->items, $panel_routes->save, $panel_routes->approval, $license, $hub_fn(), $status, $loops, $membership, $tm, $set_routes, $settings, $registry ),
+						new SettingsRoutes( $settings, $ai_settings, $glossary, $io, $authz ),
+						new \ZeroLingua\RestApi\TextsRoutes( $text_catalog, $text_corrections, new \ZeroLingua\Translate\TextPo( $text_catalog, $text_corrections ), $registry, $ai_queue, $license ),
+						$panel_routes->tombstones ?? new \ZeroLingua\RestApi\TombstoneRoutes( $tm, $extractor, $authz, $registry ),
+						$panel_routes->review_queue ?? new \ZeroLingua\RestApi\ReviewQueueRoutes( $authz, $tm, $extractor, $registry, new \ZeroLingua\RestApi\PanelRows( $tm, $registry, $avail ), $hub_fn() ),
+						new \ZeroLingua\RestApi\PanelMediaRoutes(),
+						new \ZeroLingua\Live\LiveRoutes( $authz, $registry, $tm, $extractor, $hasher ),
+						new \ZeroLingua\RestApi\QualityRoutes( $authz, $tm, $ai_client, $ai_settings, $license, $registry, $glossary ),
+					)
+				);
+				$panel_surface->register();
+				$ai_queue->selector()->useSelectorRefill( \Closure::fromCallable( array( $panel_surface, 'refill' ) ) );
+			}
 			if ( ! RequestKind::frontRead() ) {
 				add_action(
 					'rest_api_init',
@@ -262,10 +275,11 @@ final class NonFrontWiring {
 				\ZeroLingua\Abilities\Abilities::register( $license );
 			}
 			Plugin::registerMcpRemote( $license );
-			$ai_queue->selector()->useSelectorRefill( \Closure::fromCallable( array( $panel_surface, 'refill' ) ) );
-			$wire_chrome_fn( false );
+			if ( ! $ajax ) {
+				$wire_chrome_fn( false );
+				add_action( 'admin_init', static function () use ( $registry ): void { if ( \ZeroLingua\PrintedSweep\PrintedSweep::active( $registry ) ) { \ZeroLingua\PrintedSweep\PrintedSweep::arm(); } } );
+			}
 			add_action( Persisted::PRINTED_SWEEP_RUN, static function () use ( $registry, $avail, $localized_urls ): void { ( new \ZeroLingua\PrintedSweep\PrintedSweep( $registry, $avail, $localized_urls ) )->onEvent(); }, 10, 0 );
-			add_action( 'admin_init', static function () use ( $registry ): void { if ( \ZeroLingua\PrintedSweep\PrintedSweep::active( $registry ) ) { \ZeroLingua\PrintedSweep\PrintedSweep::arm(); } } );
 			add_action( 'transition_post_status', static fn( string $to, string $was, $post ) => \ZeroLingua\PrintedSweep\PrintedSweep::onTransition( $to, $was, $post ), 10, 3 );
 			add_action( 'zero_lingua/languages_changed', static function (): void { \ZeroLingua\PrintedSweep\PrintedSweep::arm( true ); }, 20, 0 );
 		}
@@ -416,22 +430,24 @@ final class NonFrontWiring {
 		self::wireDetect( $detect, $registry, $verdicts, $language_notice, $dormant );
 
 		( new Upgrader() )->run( $membership_collector, $collector, $extractor, $tm, $registry, $ai_settings, $term_routes_collector, $menus, $taxonomies, $dynamic_fields );
-		( new PostMetabox( $registry, $status, $authz, $hub, $content_languages, $language_notice ) )->register();
+		if ( ! $ajax ) {
+			( new PostMetabox( $registry, $status, $authz, $hub, $content_languages, $language_notice ) )->register();
+		}
 
 		self::wireCli( $registry, $status, $tm, $io, $authz, $ai_queue, $recollector, $license, $extractor, $hasher, $ai_settings, $glossary, $membership, $context, $detect );
 
 		if ( ! $dormant ) {
-			$arm_lang_meta = static function () use ( $registry, $content_languages ): void {
+			$arm_lang_meta = static function () use ( $registry, $content_languages, $ajax ): void {
 				if ( \ZeroLingua\LangMeta\LangMeta::active() ) {
 					( new \ZeroLingua\LangMeta\LangMeta( $registry, $content_languages ) )->register();
-				} elseif ( is_admin() && false !== get_option( Persisted::LANG_META_GONE ) ) {
+				} elseif ( is_admin() && ! $ajax && false !== get_option( Persisted::LANG_META_GONE ) ) {
 					( new \ZeroLingua\LangMeta\GoneNotice( $registry ) )->register();
 				}
 			};
 			did_action( 'after_setup_theme' ) ? $arm_lang_meta() : add_action( 'after_setup_theme', $arm_lang_meta, PHP_INT_MAX, 0 );
 		}
 
-		if ( is_admin() && function_exists( 'wp_prime_option_caches' ) ) {
+		if ( is_admin() && ! $ajax && function_exists( 'wp_prime_option_caches' ) ) {
 			wp_prime_option_caches(
 				array(
 					Persisted::MIGRATION_PENDING, Persisted::AI_QUEUE, Persisted::AI, \ZeroLingua\AI\Usage::key(),
@@ -443,11 +459,12 @@ final class NonFrontWiring {
 			);
 		}
 
-		$wpml_cli = defined( 'WP_CLI' ) && WP_CLI;
+		$wpml_cli   = defined( 'WP_CLI' ) && WP_CLI;
+		$wpml_admin = is_admin() && ! $ajax;
 		if ( WpmlCompat::importer() || $wpml_cli ) {
 			\ZeroLingua\Wpml\Confirm::register();
-			$wpml = $wpml_cli || is_admin() ? new \ZeroLingua\Wpml\Commands( $extractor, $tm, $registry, $routes_collector, $term_routes_collector, $membership_collector, $dynamic_fields ) : null;
-			if ( null !== $wpml && is_admin() ) {
+			$wpml = $wpml_cli || $wpml_admin ? new \ZeroLingua\Wpml\Commands( $extractor, $tm, $registry, $routes_collector, $term_routes_collector, $membership_collector, $dynamic_fields ) : null;
+			if ( null !== $wpml && $wpml_admin ) {
 				( new \ZeroLingua\Wpml\Page( $wpml ) )->register();
 			}
 			if ( null !== $wpml && $wpml_cli ) {
@@ -478,11 +495,13 @@ final class NonFrontWiring {
 		}
 		add_action( 'zero_lingua/language_opinion', static function ( mixed $kind, mixed $id = 0, mixed $lang = '', mixed $conf = '', mixed $fp = '' ) use ( $detect ): void { $detect()->judge()->onOpinion( $kind, $id, $lang, $conf, $fp ); }, 10, 5 );
 		add_action( 'zero_lingua/languages_changed', static function () use ( $detect ): void { $detect()->judge()->remap(); }, 20, 0 );
-		add_action( 'admin_init', static function () use ( $detect ): void {
-			if ( false !== get_option( Persisted::DETECT_SCAN ) || false !== get_option( Persisted::DETECT_PENDING ) ) {
-				$detect()->scan()->runFromAdmin();
-			}
-		} );
+		if ( ! wp_doing_ajax() ) {
+			add_action( 'admin_init', static function () use ( $detect ): void {
+				if ( false !== get_option( Persisted::DETECT_SCAN ) || false !== get_option( Persisted::DETECT_PENDING ) ) {
+					$detect()->scan()->runFromAdmin();
+				}
+			} );
+		}
 		add_action( Persisted::DETECT_SCAN_RUN, static function () use ( $detect ): void { $detect()->scan()->runFromCron(); } );
 		add_action( 'save_post', static fn( mixed $id, mixed $post = null ) => $detect()->saveDetection()->onSavePost( $id, $post ), PHP_INT_MAX, 2 );
 		foreach ( array( 'created_term', 'edited_term' ) as $term_hook ) {
@@ -525,6 +544,19 @@ final class NonFrontWiring {
 
 	/** @param \Closure():\ZeroLingua\Detect\Boot $detect */
 	private static function wireAdmin( TranslationIo $io, Registry $registry, Status $status, TaxonomyTranslator $taxonomies, TranslationMemory $tm, Extractor $extractor, TermRoutes $term_routes, ContentLanguages $content_languages, ?\ZeroLingua\Admin\LanguageNotice $language_notice, AiSettings $ai_settings, ?AiQueue $ai_queue, ?Settings $settings, License $license, \Closure $detect, bool $dormant, bool $card ): void {
+		if ( wp_doing_ajax() ) {
+			// Core's list-table quick-edit / add-tag / add-menu-item AJAX actions render our columns/fields.
+			// phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput -- compared against fixed core action names only.
+			$action = isset( $_REQUEST['action'] ) && is_string( $_REQUEST['action'] ) ? $_REQUEST['action'] : '';
+			if ( 'inline-save' === $action ) {
+				( new PostListColumn( $registry, $status, $language_notice, $content_languages ) )->register();
+			} elseif ( 'add-tag' === $action || 'inline-save-tax' === $action ) {
+				( new \ZeroLingua\Admin\TermListColumn( $registry, $status, $taxonomies, $language_notice, $tm ) )->register();
+			} elseif ( 'add-menu-item' === $action ) {
+				( new \ZeroLingua\Admin\MenuItemLanguages( $registry, $content_languages ) )->register();
+			}
+			return;
+		}
 		if ( false !== get_option( Persisted::SETUP_PACKS ) ) {
 			add_action( 'admin_init', array( \ZeroLingua\Setup\Packs::class, 'fallback' ) );
 			add_action( 'admin_notices', array( \ZeroLingua\Setup\Packs::class, 'notice' ) );
@@ -533,14 +565,14 @@ final class NonFrontWiring {
 			( new SettingsPage( $io, $registry ) )->register();
 			add_filter(
 				'plugin_action_links_' . plugin_basename( ZERO_LINGUA_FILE ),
-				static function ( array $links ) use ( $dormant ): array {
+				static function ( $links ) use ( $dormant ): array {
 					$ours = array_filter(
 						array(
 							$dormant ? '' : '<a href="' . esc_url( admin_url( 'admin.php?page=' . SettingsPage::CONSOLE_SLUG ) ) . '">' . esc_html__( 'Console', 'zero-lingua' ) . '</a>',
 							'<a href="' . esc_url( admin_url( 'admin.php?page=zero-lingua' ) ) . '">' . esc_html__( 'Overview', 'zero-lingua' ) . '</a>',
 						)
 					);
-					return array_merge( $ours, $links );
+					return array_merge( $ours, (array) $links );
 				}
 			);
 		}

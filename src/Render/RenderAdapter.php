@@ -136,6 +136,10 @@ final class RenderAdapter {
 		Persisted::LINK_HASHES,
 		Persisted::MEDIA_HASHES,
 		Persisted::OPTION_FIELD_HASHES,
+		Persisted::ROUTES_GEN,
+		Persisted::TERM_ROUTES_GEN,
+		Persisted::CLAIM_SHAPE,
+		Persisted::RECOLLECT_STEP,
 	);
 
 	/** WooCommerce's templates that print products it loaded WITHOUT a query, and the argument that hands them over — see expectProducts(). */
@@ -145,7 +149,10 @@ final class RenderAdapter {
 		'cart/cross-sells.php'        => 'cross_sells',
 	);
 
-	/** @param Status|\Closure():Status $status */
+	/**
+	 * @param Status|\Closure():Status        $status
+	 * @param PrimeList|\Closure():PrimeList|null $list
+	 */
 	public function __construct(
 		private readonly Resolver $resolver,
 		private readonly Context $context,
@@ -154,8 +161,15 @@ final class RenderAdapter {
 		// The page's prime list (PrimeList): what its last render looked up alone, primed
 		// in one read. Null where a caller builds the adapter without it (unit tests),
 		// which then renders without a list.
-		private readonly ?PrimeList $list = null
+		private PrimeList|\Closure|null $list = null
 	) {}
+
+	private function primeList(): ?PrimeList {
+		if ( $this->list instanceof \Closure ) {
+			$this->list = ( $this->list )();
+		}
+		return $this->list;
+	}
 
 	public function register(): void {
 		// Decide at `wp` (once the language is known) whether this request needs
@@ -197,21 +211,26 @@ final class RenderAdapter {
 			return;
 		}
 
-		$lang = $this->context->code();
+		$lang   = $this->context->code();
+		$packed = \ZeroLingua\Store\ServingPack::coversChain( $lang );
 		// The page's prime list rides in the same one query: its two option rows (none on
 		// a persistent object cache), read back by PrimeList::prime() below as cache hits.
-		$list_rows = null === $this->list ? array() : $this->list->open( $lang );
-		if ( function_exists( 'wp_prime_option_caches' ) ) {
-			// …and this locale's copy of core's per-block CSS cache (Frontend\BlockStylesByLocale),
-			// which core asks for later in the same request.
-			wp_prime_option_caches( array_merge( self::RENDER_OPTIONS, $list_rows, array( \ZeroLingua\Frontend\BlockStylesByLocale::optionFor( (string) get_locale() ) ) ) );
+		// When the OPcache serving pack covers $lang, gates, routes and translations are already in RAM.
+		if ( ! $packed ) {
+			$plist     = $this->primeList();
+			$list_rows = null === $plist ? array() : $plist->open( $lang );
+			if ( function_exists( 'wp_prime_option_caches' ) ) {
+				// …and this locale's copy of core's per-block CSS cache (Frontend\BlockStylesByLocale),
+				// which core asks for later in the same request.
+				wp_prime_option_caches( array_merge( self::RENDER_OPTIONS, $list_rows, array( \ZeroLingua\Frontend\BlockStylesByLocale::optionFor( (string) get_locale() ) ) ) );
+			}
 		}
 
 		if ( is_singular() ) {
 			$post_id = get_queried_object_id();
 			if ( $post_id ) {
 				// The components its content pulls in, announced first so their strings ride
-				// the post's own read below (announceRefs()).
+				// the post's own read below; with the pack too, which holds no post nor its props.
 				$this->announceRefs( array( (string) ( get_post( $post_id )?->post_content ?? '' ) ) );
 				// One LEFT JOIN; only if membership is unbuilt (pre-backfill) do we
 				// fall back to parsing the post to build the prime list.
@@ -232,7 +251,9 @@ final class RenderAdapter {
 		$this->waves[] = self::queriedPostIds();
 		// …and what the page's last render asked that no post owns, in one read AFTER the
 		// posts' primes, so a key a post answers is not the list's (TranslationMemory::primeListed()).
-		$this->list?->prime( $lang );
+		if ( ! $packed ) {
+			$this->primeList()?->prime( $lang );
+		}
 
 		// Every query that runs from here on — the block template WordPress resolves at
 		// `template_include`, each Etch loop — announces its posts, and the first prime
@@ -868,16 +889,9 @@ final class RenderAdapter {
 				++$this->query_depth;
 			}
 		}
-		$slot     = $this->currentSlot();
-		$slot_for = null !== $slot && array() !== $this->slot_posts ? function ( string $hash ) use ( $slot, $stamp ): string {
-			$occ = $this->nextBodySlot( $slot, $hash );
-			if ( $stamp && array() !== $this->block_slots ) {
-				$this->block_slots[ array_key_last( $this->block_slots ) ][] = $occ;
-			}
-			return $occ;
-		} : null;
+		$slot = $this->currentSlot();
 		if ( empty( $block['blockName'] ) ) {
-			return $this->resolver->translateClassic( $block, $this->context->code(), $slot, $slot_for );
+			return $this->resolver->translateClassic( $block, $this->context->code(), $slot, $this->slotCallback( $slot, $stamp ) );
 		}
 		// Inside a post body, the body's registry answers (enterBody(), enterExcerpt(),
 		// enterPattern()); outside every body — a template's own blocks — the site's does.
@@ -885,7 +899,7 @@ final class RenderAdapter {
 		if ( empty( $attrs[ Resolver::SERVED_BY_PARENT ] ) && NoTranslate::block( $block ) ) {
 			$out = NoTranslate::markInside( $block, fn( string $name ): bool => $this->resolver->handles( $name, $formats ) );
 		} elseif ( $this->resolver->handles( $bname, $formats ) ) {
-			$out = $this->resolver->translateBlock( $block, $this->context->code(), $formats, $slot, $slot_for );
+			$out = $this->resolver->translateBlock( $block, $this->context->code(), $formats, $slot, $this->slotCallback( $slot, $stamp ) );
 		} else {
 			$out = $block;
 		}
@@ -923,8 +937,8 @@ final class RenderAdapter {
 				$field = '{this.title}' === $raw ? 'title' : 'excerpt';
 			} elseif ( 1 === preg_match( '/^\{(?:this|item)\.(meta|etch|acf|metabox|jetengine)\.([A-Za-z0-9_.-]+)\}$/', $raw, $fm )
 				&& ! str_starts_with( $fm[2], '_' )
-				&& ! \ZeroLingua\Frontend\DynamicFields::isEtchMeta( $fm[1], $fm[2] ) ) {
-				$used = array( $fm[2] );
+				&& ! \ZeroLingua\Frontend\DynamicFields::isNoTextMeta( $fm[1], $fm[2] ) ) {
+				$used = array( ( str_starts_with( $raw, '{item.' ) ? 'loop:' : '' ) . $fm[2] );
 			}
 		}
 		if ( array() === $used && is_array( $block ) && is_array( $block['attrs']['metadata']['bindings'] ?? null ) ) {
@@ -935,6 +949,9 @@ final class RenderAdapter {
 					break;
 				}
 			}
+		}
+		if ( $this->query_depth > 0 && 1 === count( $used ) && ! str_contains( $used[0], ':' ) ) {
+			$used = array( 'loop:' . $used[0] );
 		}
 		if ( '' !== $field ) {
 			if ( $this->query_depth > 0 ) {
@@ -963,7 +980,8 @@ final class RenderAdapter {
 			$is_wrap      = array() !== $inner_blocks && in_array( strtolower( $tm[1] ), array( 'nav', 'header', 'footer', 'aside', 'main', 'section', 'article', 'ul', 'ol', 'div' ), true )
 				&& array() !== array_filter( $inner_blocks, static fn( $ib ): bool => is_array( $ib ) && 'etch/text' !== ( $ib['blockName'] ?? '' ) );
 			if ( ! $is_wrap && ! str_contains( $content, 'data-zl-slot=' ) ) {
-				$attr    = ' data-zl-slot="' . esc_attr( $used[0] ) . '"';
+				$loop    = str_starts_with( $used[0], 'loop:' ); // a field of another post of the list: no «only here» of this page's
+				$attr    = ' data-zl-slot="' . esc_attr( $loop ? substr( $used[0], 5 ) : $used[0] ) . '"' . ( $loop ? ' data-zl-loop' : '' );
 				$content = (string) preg_replace( '/^(\s*<[a-z][a-z0-9:-]*\b)([^>]*>)/i', '$1' . $attr . '$2', $content, 1 );
 			}
 		} elseif ( array() !== $this->block_slots ) {
@@ -977,27 +995,44 @@ final class RenderAdapter {
 		return ! is_admin() && ! SweepRequest::measuring() && Authz::barEnabled() && Authz::barHere();
 	}
 
+	/** Reused EtchParagraph instance for elideRenderedBlock() (avoids per-block Hasher/Extractor allocations). */
+	private static ?\ZeroLingua\Blocks\EtchParagraph $elision_paragraph = null;
+
 	/** @param array<string,mixed> $block */
 	private static function elideRenderedBlock( string $content, array $block, string $lang ): string {
-		$attrs = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
-		if ( NoTranslate::block( $block ) || ! empty( $attrs[ Resolver::SERVED_BY_PARENT ] ) ) {
-			return $content;
-		}
 		$bname = is_scalar( $block['blockName'] ?? null ) ? (string) $block['blockName'] : '';
 		if ( 'etch/text' === $bname || 'etch/raw-html' === $bname ) {
-			if ( 'etch/raw-html' === $bname && 1 === preg_match( '/<(?:script|style)\b/i', $content ) ) {
+			$attrs = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
+			$tpl   = $attrs['content'] ?? '';
+			if ( ! empty( $attrs[ Resolver::SERVED_BY_PARENT ] ) || ! is_string( $tpl ) || false === strpbrk( $tpl, '{[' ) ) {
 				return $content;
 			}
-			$tpl = $attrs['content'] ?? '';
-			return is_string( $tpl ) && ( str_contains( $tpl, '{' ) || str_contains( $tpl, '[' ) )
-				? Elision::afterExpressions( $tpl, $content, $lang )
-				: $content;
-		}
-		if ( ( 'etch/element' === $bname || 'etch/dynamic-element' === $bname ) && ! empty( $block['innerBlocks'] ) && self::blockHoldsExpr( $block ) ) {
-			$composed = ( new \ZeroLingua\Blocks\EtchParagraph() )->compose( $block, null, true );
-			if ( null !== $composed && 1 === preg_match( '/\A(\s*<[a-z][a-z0-9:-]*\b[^>]*>)(.*)(<\/[a-z][a-z0-9:-]*>\s*)\z/isu', $content, $m ) ) {
-				return $m[1] . Elision::afterExpressions( $composed['html'], $m[2], $lang ) . $m[3];
+			if ( ! Elision::isRomance( $lang ) && ! str_contains( $tpl, '/' ) ) {
+				return $content;
 			}
+			if ( NoTranslate::block( $block ) || ( 'etch/raw-html' === $bname && 1 === preg_match( '/<(?:script|style)\b/i', $content ) ) ) {
+				return $content;
+			}
+			return Elision::afterExpressions( $tpl, $content, $lang );
+		}
+		if ( ( 'etch/element' !== $bname && 'etch/dynamic-element' !== $bname ) || empty( $block['innerBlocks'] ) ) {
+			return $content;
+		}
+		$attrs = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
+		$tag   = is_scalar( $attrs['tag'] ?? null ) ? strtolower( (string) $attrs['tag'] ) : '';
+		if ( '' === $tag || ! \ZeroLingua\Translate\ClassicContent::isUnitTag( $tag ) || ! empty( $attrs[ Resolver::SERVED_BY_PARENT ] ) ) {
+			return $content;
+		}
+		if ( ! Elision::isRomance( $lang ) && ( ! str_contains( $content, '/' ) || false === strpbrk( $content, "'&\xE2" ) ) ) {
+			return $content;
+		}
+		if ( NoTranslate::block( $block ) || ! self::blockHoldsExpr( $block ) ) {
+			return $content;
+		}
+		self::$elision_paragraph ??= new \ZeroLingua\Blocks\EtchParagraph();
+		$composed = self::$elision_paragraph->compose( $block, null, true );
+		if ( null !== $composed && 1 === preg_match( '/\A(\s*<[a-z][a-z0-9:-]*\b[^>]*>)(.*)(<\/[a-z][a-z0-9:-]*>\s*)\z/isu', $content, $m ) ) {
+			return $m[1] . Elision::afterExpressions( $composed['html'], $m[2], $lang ) . $m[3];
 		}
 		return $content;
 	}
@@ -1014,6 +1049,20 @@ final class RenderAdapter {
 			}
 		}
 		return false;
+	}
+
+	/** @return (\Closure(string):string)|null */
+	private function slotCallback( ?string $slot, bool $stamp ): ?\Closure {
+		if ( null === $slot || array() === $this->slot_posts ) {
+			return null;
+		}
+		return function ( string $hash ) use ( $slot, $stamp ): string {
+			$occ = $this->nextBodySlot( $slot, $hash );
+			if ( $stamp && array() !== $this->block_slots ) {
+				$this->block_slots[ array_key_last( $this->block_slots ) ][] = $occ;
+			}
+			return $occ;
+		};
 	}
 
 	private function nextBodySlot( string $base, string $hash ): string {

@@ -10,6 +10,8 @@ declare(strict_types=1);
 
 namespace ZeroLingua\Lang;
 
+use ZeroLingua\Core\Persisted;
+
 final class LanguagePacks {
 
 	/** Whether WordPress has translations for $locale on disk. en_US needs none — it is what WordPress is written in. */
@@ -41,9 +43,31 @@ final class LanguagePacks {
 			return false;
 		}
 		$result = wp_download_language_pack( $locale );
+		if ( false !== $result && ! wp_next_scheduled( Persisted::EXTENSION_PACKS ) ) {
+			wp_schedule_single_event( time(), Persisted::EXTENSION_PACKS );
+		}
 		// The available-languages list is a per-request static in core; asking again
 		// through it would still say «no». Judge by what was answered.
 		return false !== $result;
+	}
+
+	/**
+	 * WP-cron: the plugins' and themes' own packs for a language just added, which core would fetch hours later. By
+	 * core's own updater, so a site under version control or that filters automatic translation updates keeps its rule.
+	 */
+	public static function extensions(): void {
+		require_once ABSPATH . 'wp-admin/includes/file.php';
+		require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
+		require_once ABSPATH . 'wp-admin/includes/translation-install.php';
+		if ( ! wp_can_install_language_pack() ) {
+			return;
+		}
+		// Asked less than two hours ago core does not ask again, and that answer did not know this language.
+		delete_site_transient( 'update_plugins' );
+		delete_site_transient( 'update_themes' );
+		wp_update_plugins();
+		wp_update_themes();
+		\Language_Pack_Upgrader::async_upgrade( new \Plugin_Upgrader( new \Automatic_Upgrader_Skin() ) );
 	}
 
 	/** $user: whose right counts where nobody is signed in (WP-cron, Setup\Packs); null for the current user. */

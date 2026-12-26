@@ -15,6 +15,7 @@ namespace ZeroLingua\Frontend;
 use ZeroLingua\Lang\Context;
 use ZeroLingua\Render\PrimeList;
 use ZeroLingua\Render\SourceOnFailure;
+use ZeroLingua\Seo\OriginalOnly;
 use ZeroLingua\Store\TranslationMemory;
 use ZeroLingua\Translate\Extractor;
 use ZeroLingua\Translate\MetaStrings;
@@ -338,11 +339,11 @@ final class TaxonomyTranslator {
 	}
 
 	/**
-	 * Core's block-template bookkeeping, read back as KEYS (`<theme>//<slug>`, a part's
-	 * area), never shown to a reader. Translating them could only break them, and the
-	 * theme's term is fetched on every render, so each lookup would be a wasted miss.
+	 * Core and WooCommerce internal bookkeeping taxonomies, read back as machine keys
+	 * (`<theme>//<slug>`, `exclude-from-catalog`, `simple`), never shown to a reader.
+	 * Translating them could only break them, and every shop query fetches them.
 	 */
-	private const INTERNAL_TAXONOMIES = array( 'wp_theme', 'wp_template_part_area' );
+	private const INTERNAL_TAXONOMIES = array( 'wp_theme', 'wp_template_part_area', 'product_visibility', 'product_type' );
 
 	/**
 	 * term() hands the name through untouched while primeQueried() fills the term cache —
@@ -385,6 +386,10 @@ final class TaxonomyTranslator {
 			return $term;
 		}
 		if ( in_array( $term->taxonomy, self::INTERNAL_TAXONOMIES, true ) ) {
+			return $term;
+		}
+		if ( in_array( $term->taxonomy, OriginalOnly::taxonomies(), true ) ) {
+			$this->resolver->refuse( (string) $term->name );
 			return $term;
 		}
 		$code = $this->context->code();
@@ -440,7 +445,7 @@ final class TaxonomyTranslator {
 	private function primeFetching( string $code ): void {
 		$fetching       = $this->fetching;
 		$this->fetching = null;
-		if ( null === $fetching ) {
+		if ( null === $fetching || \ZeroLingua\Store\ServingPack::coversChain( $code ) ) {
 			return;
 		}
 		global $wpdb;
@@ -484,6 +489,9 @@ final class TaxonomyTranslator {
 	 */
 	private function primeTaxonomy( string $taxonomy, string $code ): void {
 		$this->whole[ $taxonomy . '|' . $code ] = true;
+		if ( \ZeroLingua\Store\ServingPack::coversChain( $code ) ) {
+			return;
+		}
 		global $wpdb;
 		$names = (array) $wpdb->get_col( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 			$wpdb->prepare(
@@ -508,7 +516,8 @@ final class TaxonomyTranslator {
 	 */
 	public function primeQueried( $posts, $query = null ) {
 		if ( ! is_array( $posts ) || array() === $posts || ! ( $query instanceof \WP_Query ) || ! $query->is_main_query()
-			|| false === $query->get( 'update_post_term_cache', true ) || ! $this->context->translating() ) {
+			|| false === $query->get( 'update_post_term_cache', true ) || ! $this->context->translating()
+			|| \ZeroLingua\Store\ServingPack::coversChain( $this->context->code() ) ) {
 			return $posts;
 		}
 		try {

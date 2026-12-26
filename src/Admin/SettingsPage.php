@@ -35,19 +35,21 @@ final class SettingsPage {
 	}
 
 	/**
-	 * The launcher is brand-styled (Outfit + the Zerø Lingua paper palette), scoped
-	 * to `.zlmig`. Loaded only on our own admin page and the WPML import's.
+	 * The launcher and embedded console are brand-styled (Outfit + the Zerø Lingua paper
+	 * palette), scoped to `.zlmig`. The WPML import page enqueues the same styles itself.
 	 */
 	public function enqueueAssets( string $hook ): void {
-		// …and the WPML import or embedded console page, whose hook WordPress prefixes with
-		// the menu title sanitised in the site's locale: matched by its end.
 		if (
 			'toplevel_page_zero-lingua' !== $hook
-			&& ! str_ends_with( $hook, '_page_zl-wpml-import' )
 			&& ! str_ends_with( $hook, '_page_zero-lingua-console' )
 		) {
 			return;
 		}
+		self::enqueueBrandStyles();
+	}
+
+	/** Enqueue the shared `.zlmig` brand stylesheet and optional Outfit font. */
+	public static function enqueueBrandStyles(): void {
 		if ( (bool) Hooks::filter( 'zero_lingua/load_builder_fonts', \ZeroLingua\Core\SiteOptions::fonts() ) ) { // same GDPR opt-out as the builder panel.
 			wp_enqueue_style( 'zl-mig-fonts', 'https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap', array(), null );
 		}

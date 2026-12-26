@@ -1,8 +1,8 @@
 <?php
 /**
  * What Routes (posts) and TermRoutes (terms) share: a translated-path table keyed by
- * (object id, lang), its request memo, its object cache under a generation that one write
- * per request bumps, and the table of paths an object has LEFT. Each subclass names its
+ * (object id, lang), its request memo, its object cache under a generation that
+ * writes move, and the table of paths an object has LEFT. Each subclass names its
  * tables, its id column, its cache group and its generation option; what differs stays there.
  *
  * @package ZeroLingua
@@ -26,9 +26,10 @@ abstract class RouteTable {
 	public const PRELOAD_CAP = 1000;
 
 	/** The id column (`post_id`, `term_id`), the cache group and the generation option. */
-	protected const ID    = '';
-	protected const GROUP = '';
-	protected const GEN   = '';
+	protected const ID        = '';
+	protected const GROUP     = '';
+	protected const GEN       = '';
+	protected const PACK_KIND = '';
 
 	/** Whether a row resolveRanked() finds goes into the memo (posts: yes; terms: no). */
 	protected const RESOLVE_FILLS_MEMO = false;
@@ -53,9 +54,6 @@ abstract class RouteTable {
 	 */
 	protected array $post_loaded = array();
 
-	/** Whether this table's cache generation was already bumped this request (each subclass redeclares it). */
-	protected static bool $gen_bumped = false;
-
 	/** Blog ID whose route memos are currently held. */
 	protected ?int $blog_id = null;
 
@@ -73,11 +71,6 @@ abstract class RouteTable {
 		return $changed;
 	}
 
-	/** Reset the per-request generation-bump latch (used across multisite `switch_blog`). */
-	public static function resetBumped(): void {
-		static::$gen_bumped = false;
-	}
-
 	/** The live table. */
 	abstract protected static function table(): string;
 
@@ -88,6 +81,40 @@ abstract class RouteTable {
 	abstract protected function miss( int $id, string $lang ): ?string;
 
 	/**
+	 * Compiled OPcache route pack for this table, or null when writes happened this request or pack is off.
+	 *
+	 * @return array{by_id:array<int,array<string,string>>,by_path:array<string,array<string,list<int>>>,ascii:bool,has_old:bool,old?:array<string,array<string,list<int>>>|null,slugs?:array<string,array<string,true>>}|null
+	 */
+	protected function routePack( bool $compile = true ): ?array {
+		if ( '' === static::PACK_KIND || ServingPack::moved( static::GEN ) || ! ServingPack::enabled() ) {
+			return null;
+		}
+		return ServingPack::routes( static::PACK_KIND, static::cacheKey(), static::table(), static::oldTable(), static::ID, $compile );
+	}
+
+	/** Whether $lang has any translated route in this table when known cheaply, or null if unknown. */
+	public function hasAnyFor( string $lang ): ?bool {
+		$this->syncBlog();
+		if ( '' === $lang ) {
+			return false;
+		}
+		$pack = $this->routePack();
+		if ( null !== $pack ) {
+			return ! empty( $pack['by_path'][ $lang ] );
+		}
+		if ( isset( $this->preloaded[ $lang ] ) ) {
+			$tail = '|' . $lang;
+			foreach ( $this->path_memo as $key => $path ) {
+				if ( null !== $path && str_ends_with( (string) $key, $tail ) ) {
+					return true;
+				}
+			}
+			return false;
+		}
+		return null;
+	}
+
+	/**
 	 * Load a language's route set in ONE query (plus every language of $also_id when > 0, so
 	 * hreflang/switcher incur no miss query). Past the cap the lang stays incomplete.
 	 */
@@ -95,6 +122,9 @@ abstract class RouteTable {
 		$this->syncBlog();
 		if ( '' === $lang || isset( $this->preload_tried[ $lang ] ) ) {
 			return;
+		}
+		if ( null !== $this->routePack() ) {
+			return; // Not «preloaded»: the memo is empty, and a write in this request sets the pack aside.
 		}
 		$this->preload_tried[ $lang ] = true;
 		global $wpdb;
@@ -134,7 +164,7 @@ abstract class RouteTable {
 			)
 		);
 		$this->invalidate();
-		// The generation bump is once-per-request, so a SECOND upsert of the same
+		// Not every write moves the generation (bumpGen()), so a SECOND upsert of the same
 		// key in one request (save override → rebuild → read back) would read the
 		// stale cached path — drop this key explicitly under the current gen.
 		wp_cache_delete( $this->pathKey( $object_id, $lang ), static::GROUP );
@@ -168,6 +198,31 @@ abstract class RouteTable {
 		}
 		if ( '' === $lang || array() === $rank ) {
 			return $out;
+		}
+		$pack = $this->routePack();
+		if ( null !== $pack ) {
+			$can_use = $pack['ascii'];
+			if ( ! $can_use ) {
+				$can_use = true;
+				foreach ( array_keys( $rank ) as $p ) {
+					if ( 1 === preg_match( '/[^\x00-\x7F]/', (string) $p ) ) {
+						$can_use = false;
+						break;
+					}
+				}
+			}
+			if ( $can_use ) {
+				$lang_paths = $pack['by_path'][ $lang ] ?? array();
+				$by_rank    = array();
+				foreach ( $rank as $p => $k ) {
+					$key           = strtolower( (string) $p );
+					$by_rank[ $k ] = $lang_paths[ $key ] ?? array();
+				}
+				foreach ( $of as $i => $k ) {
+					$out[ $i ] = $by_rank[ $k ] ?? array();
+				}
+				return $out;
+			}
 		}
 		$args = array();
 		foreach ( $rank as $path => $k ) {
@@ -242,6 +297,10 @@ abstract class RouteTable {
 	 */
 	public function pathFor( int $object_id, string $lang ): ?string {
 		$this->syncBlog();
+		$pack = $this->routePack( false );
+		if ( null !== $pack ) {
+			return $pack['by_id'][ $object_id ][ $lang ] ?? null;
+		}
 		$memo = $object_id . '|' . $lang;
 		if ( array_key_exists( $memo, $this->path_memo ) ) {
 			return $this->path_memo[ $memo ];
@@ -253,6 +312,10 @@ abstract class RouteTable {
 		}
 		if ( $this->fromCache( $object_id, $lang ) ) {
 			return $this->path_memo[ $memo ];
+		}
+		$pack = $this->routePack( true );
+		if ( null !== $pack ) {
+			return $pack['by_id'][ $object_id ][ $lang ] ?? null;
 		}
 		return $this->miss( $object_id, $lang );
 	}
@@ -307,6 +370,7 @@ abstract class RouteTable {
 		global $wpdb;
 		$id = static::ID;
 		$wpdb->query( $wpdb->prepare( "INSERT INTO {$table} (lang, full_path, {$id}) VALUES (%s, %s, %d)", $lang, $full_path, $object_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		static::bumpGen();
 	}
 
 	/**
@@ -322,6 +386,7 @@ abstract class RouteTable {
 		global $wpdb;
 		$id = static::ID;
 		$wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE lang = %s AND full_path = %s AND {$id} = %d", $lang, $full_path, $object_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		static::bumpGen();
 	}
 
 	/** Forget every address $object_id retired: when it is DELETED, never trashed. */
@@ -332,6 +397,7 @@ abstract class RouteTable {
 		}
 		global $wpdb;
 		$wpdb->delete( $table, array( static::ID => $object_id ), array( '%d' ) );
+		static::bumpGen();
 	}
 
 	/**
@@ -352,8 +418,8 @@ abstract class RouteTable {
 			$this->forgetRetired( $object_id );
 		}
 		$this->invalidate();
-		// The generation moves once per request (invalidate()), so a path a reader cached
-		// AFTER that bump would outlive the rows for up to a day. Drop the object's key in
+		// Not every write moves the generation (bumpGen()), so a path a reader cached
+		// AFTER the last move would outlive the rows for up to a day. Drop the object's key in
 		// every enabled language under the current generation, as upsert() drops its own.
 		$gen = static::cacheKey();
 		foreach ( ( new Registry() )->enabled() as $lang ) {
@@ -412,6 +478,9 @@ abstract class RouteTable {
 				$sql      = $wpdb->prepare( "SELECT {$id}, lang, full_path FROM {$table} WHERE {$id} IN ({$in_ids}) AND lang IN ({$in_langs})", array_merge( $chunk, $langs ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
 			}
 			array_push( $rows, ...(array) $wpdb->get_results( $sql, ARRAY_A ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery
+			if ( MemoryState::readFailed() ) {
+				break; // remember() asks the same before it keeps a «no route»
+			}
 		}
 		return $rows;
 	}
@@ -443,6 +512,9 @@ abstract class RouteTable {
 
 	/** A path read from the table (null: no route) into the memo and the object cache. */
 	protected function remember( int $object_id, string $lang, ?string $path ): ?string {
+		if ( null === $path && MemoryState::readFailed() ) {
+			return $this->path_memo[ $object_id . '|' . $lang ] = null; // for this request alone: «no route» was not said
+		}
 		wp_cache_set( $this->pathKey( $object_id, $lang ), ( null === $path ? self::NO_ROUTE : $path ), static::GROUP, self::TTL );
 		return $this->path_memo[ $object_id . '|' . $lang ] = $path;
 	}
@@ -453,11 +525,17 @@ abstract class RouteTable {
 
 	/** Cache namespace for the forward lookup. Bumping the (autoloaded) generation orphans every cached path in one O(1) write. */
 	protected static function cacheKey(): string {
+		if ( function_exists( 'wp_load_alloptions' ) ) {
+			$all = wp_load_alloptions();
+			if ( array_key_exists( static::GEN, $all ) ) {
+				return 'r' . ( is_numeric( $all[ static::GEN ] ) ? (int) $all[ static::GEN ] : 0 );
+			}
+		}
 		$gen = get_option( static::GEN, 1 );
 		return 'r' . ( is_numeric( $gen ) ? (int) $gen : 0 );
 	}
 
-	/** Drop the request memo and (once per request) bump the cross-request generation. */
+	/** Drop the request memo and move the cross-request generation. */
 	protected function invalidate(): void {
 		$this->syncBlog();
 		$this->path_memo   = array();
@@ -467,11 +545,11 @@ abstract class RouteTable {
 		// see an empty memo and refuse to re-warm it — every later lookup would then
 		// fall through to a single-row query against data we just changed.
 		$this->preload_tried = array();
-		if ( static::$gen_bumped ) {
-			return;
-		}
-		static::$gen_bumped = true;
-		$gen = get_option( static::GEN, 1 );
-		update_option( static::GEN, ( is_numeric( $gen ) ? (int) $gen : 0 ) + 1 );
+		static::bumpGen();
+	}
+
+	/** Move the cross-request route generation (ServingPack::move()) without wiping forward memos. */
+	public static function bumpGen(): void {
+		ServingPack::move( static::GEN );
 	}
 }

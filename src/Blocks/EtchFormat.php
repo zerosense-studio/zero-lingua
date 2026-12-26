@@ -130,18 +130,20 @@ final class EtchFormat implements BlockFormat {
 
 	/** Tags whose `src` may change by language: media only, never a script, frame, embed or object. */
 	public const SRC_TAGS = array( 'img', 'source', 'video', 'audio', 'track' );
+	private const SRC_TAG_SET = array( 'img' => true, 'source' => true, 'video' => true, 'audio' => true, 'track' => true );
 
 	/** True when `src` on this tag is a per-language value, false for one that loads code or a page. */
 	public static function isSrcTag( string $tag ): bool {
-		return in_array( strtolower( $tag ), self::SRC_TAGS, true );
+		return isset( self::SRC_TAG_SET[ strtolower( $tag ) ] );
 	}
 
 	/** Tags whose `href` attribute is never a navigable link (SVG symbols, stylesheets, document base). */
 	public const NON_LINK_HREF_TAGS = array( 'use', 'link', 'base' );
+	private const NON_LINK_HREF_SET = array( 'use' => true, 'link' => true, 'base' => true );
 
 	/** True unless the tag's `href` is a non-link asset reference (`<use>`, `<link>`, `<base>`). */
 	public static function isLinkTag( string $tag ): bool {
-		return ! in_array( strtolower( $tag ), self::NON_LINK_HREF_TAGS, true );
+		return ! isset( self::NON_LINK_HREF_SET[ strtolower( $tag ) ] );
 	}
 
 	/**
@@ -173,95 +175,67 @@ final class EtchFormat implements BlockFormat {
 		$name   = is_scalar( $block['blockName'] ?? null ) ? (string) $block['blockName'] : '';
 		$values = array();
 
-		if ( ! in_array( $name, self::FIELD_BLOCKS, true ) ) {
-			return $values;
-		}
-
-		if ( 'etch/text' === $name || 'etch/raw-html' === $name ) {
-			$b_attrs = self::blockAttrs( $block );
-			$content = $b_attrs['content'] ?? '';
-			// Unsafe raw-html is served RAW by Etch (embeds/scripts intact) — do
-			// not offer it for translation: the render path would kses-strip
-			// exactly that markup on translated languages only. Safe-mode
-			// raw-html is kses'd by Etch on every language, so its prose is
-			// translated normally (symmetric). See rawHtmlServesRaw().
-			if ( is_string( $content )
-				&& ( 'etch/raw-html' !== $name || ! self::rawHtmlServesRaw( $b_attrs ) ) ) {
-				$values[] = array(
-					'value' => $content,
-					'url'   => false,
-				);
-			}
-		} elseif ( in_array( $name, array( 'etch/element', 'etch/dynamic-element', 'etch/woo-cart', 'etch/woo-product', 'etch/woo-checkout' ), true ) ) {
-			// A composing paragraph: one value that IS the subtree (`subtree` => true, so
-			// the walker skips the runs). Which elements compose, and the bytes, are
-			// Blocks\EtchParagraph's; the rest declare run by run.
-			$composed = $this->paragraph->compose( $block );
-			if ( null !== $composed ) {
-				$values[] = array(
-					'value'   => $composed['html'],
-					'url'     => false,
-					'subtree' => true,
-				);
-				// The walker will not descend into a composed paragraph, so the inline
-				// wrappers' OWN attributes — a link's href (its per-language row), a
-				// title — are declared here, by the element that owns the subtree.
-				// The runs are inside the sentence; the attributes never were.
-				$inner_blocks = is_array( $block['innerBlocks'] ?? null ) ? $block['innerBlocks'] : array();
-				foreach ( $inner_blocks as $child ) {
-					if ( is_array( $child ) && 'etch/element' === ( $child['blockName'] ?? '' ) ) {
-						$values = array_merge( $values, $this->attributeFields( $child ) );
+		switch ( $name ) {
+			case 'etch/text':
+			case 'etch/raw-html':
+				$b_attrs = self::blockAttrs( $block );
+				$content = $b_attrs['content'] ?? '';
+				if ( is_string( $content ) && ( 'etch/raw-html' !== $name || ! self::rawHtmlServesRaw( $b_attrs ) ) ) {
+					$values[] = array( 'value' => $content, 'url' => false );
+				}
+				break;
+			case 'etch/element':
+			case 'etch/dynamic-element':
+			case 'etch/woo-cart':
+			case 'etch/woo-product':
+			case 'etch/woo-checkout':
+				$composed = $this->paragraph->compose( $block );
+				if ( null !== $composed ) {
+					$values[]     = array( 'value' => $composed['html'], 'url' => false, 'subtree' => true );
+					$inner_blocks = is_array( $block['innerBlocks'] ?? null ) ? $block['innerBlocks'] : array();
+					foreach ( $inner_blocks as $child ) {
+						if ( is_array( $child ) && 'etch/element' === ( $child['blockName'] ?? '' ) ) {
+							$values = array_merge( $values, $this->attributeFields( $child ) );
+						}
 					}
 				}
-			}
-			$values = array_merge( $values, $this->attributeFields( $block ) );
-		} elseif ( 'etch/dynamic-image' === $name ) {
-			// One row for the picture, carried as the attachment URL (see MediaLibrary).
-			// `url` true, as for an href: past the machine-value filter, discounted from
-			// completeness, scheme allowlist on the way out.
-			$attrs = self::attrsOf( $block );
-			$image = $this->imageSource( $attrs );
-			if ( '' !== $image ) {
-				$values[] = array(
-					'value' => $image,
-					'url'   => true,
-				);
-			}
-			// …and the block's OWN alt, when it has one. A library image usually has
-			// none — Etch fills it from the attachment — and that is a different
-			// surface, not a missing feature: see the note on the downgrade in swap().
-			foreach ( self::TEXT_ATTRS as $attr ) {
-				$value = $attrs[ $attr ] ?? '';
-				if ( is_string( $value ) && '' !== trim( $value ) ) {
-					$values[] = array( 'value' => $value, 'url' => false );
+				$values = array_merge( $values, $this->attributeFields( $block ) );
+				break;
+			case 'etch/dynamic-image':
+				$attrs = self::attrsOf( $block );
+				$image = $this->imageSource( $attrs );
+				if ( '' !== $image ) {
+					$values[] = array( 'value' => $image, 'url' => true );
 				}
-			}
-			foreach ( $attrs as $attr => $value ) {
-				if ( \ZeroLingua\Translate\Extractor::isZlTextAttr( (string) $attr ) && is_string( $value ) && '' !== trim( $value ) ) {
-					$values[] = array( 'value' => $value, 'url' => false );
+				foreach ( self::TEXT_ATTRS as $attr ) {
+					$value = $attrs[ $attr ] ?? '';
+					if ( is_string( $value ) && '' !== trim( $value ) ) {
+						$values[] = array( 'value' => $value, 'url' => false );
+					}
 				}
-			}
-		} elseif ( 'etch/svg' === $name ) {
-			// ONE field, and no TEXT_ATTRS: `alt` is not an attribute an <svg> has, and
-			// the accessible text that matters here lives inside the FILE — which is
-			// precisely why swapping the pointer is enough.
-			$svg = $this->svgSource( self::attrsOf( $block ) );
-			if ( '' !== $svg ) {
-				$values[] = array(
-					'value' => $svg,
-					'url'   => true,
-				);
-			}
-		} elseif ( 'etch/component' === $name ) {
-			$b_attrs = self::blockAttrs( $block );
-			$ref     = is_numeric( $b_attrs['ref'] ?? null ) ? (int) $b_attrs['ref'] : 0;
-			$attrs   = $b_attrs['attributes'] ?? array();
-			if ( $ref && is_array( $attrs ) ) {
-				$raw = array();
-				$this->props->collectInstanceValues( $attrs, $this->props->translatableTree( $ref ), $raw );
-				$urls   = EtchUrlProps::values( $ref, $attrs, $this->props->translatableTree( $ref ), $this->props->defaultsTree( $ref ) ); // a link prop is a URL (L24997)
-				$values = array_merge( $values, array_map( static fn( string $v ): array => array( 'value' => $v, 'url' => isset( $urls[ $v ] ) ), array_unique( array_merge( $raw, array_map( 'strval', array_keys( $urls ) ) ) ) ) );
-			}
+				foreach ( $attrs as $attr => $value ) {
+					if ( \ZeroLingua\Translate\Extractor::isZlTextAttr( (string) $attr ) && is_string( $value ) && '' !== trim( $value ) ) {
+						$values[] = array( 'value' => $value, 'url' => false );
+					}
+				}
+				break;
+			case 'etch/svg':
+				$svg = $this->svgSource( self::attrsOf( $block ) );
+				if ( '' !== $svg ) {
+					$values[] = array( 'value' => $svg, 'url' => true );
+				}
+				break;
+			case 'etch/component':
+				$b_attrs = self::blockAttrs( $block );
+				$ref     = is_numeric( $b_attrs['ref'] ?? null ) ? (int) $b_attrs['ref'] : 0;
+				$attrs   = $b_attrs['attributes'] ?? array();
+				if ( $ref && is_array( $attrs ) ) {
+					$raw = array();
+					$this->props->collectInstanceValues( $attrs, $this->props->translatableTree( $ref ), $raw );
+					$urls   = EtchUrlProps::values( $ref, $attrs, $this->props->translatableTree( $ref ), $this->props->defaultsTree( $ref ) );
+					$values = array_merge( $values, array_map( static fn( string $v ): array => array( 'value' => $v, 'url' => isset( $urls[ $v ] ) ), array_unique( array_merge( $raw, array_map( 'strval', array_keys( $urls ) ) ) ) ) );
+				}
+				break;
 		}
 
 		return $values;
@@ -385,7 +359,7 @@ final class EtchFormat implements BlockFormat {
 			// pass; only the wrappers learn where they go.
 			return self::withWrapperHrefs( $block, $links );
 		}
-		$pieces = $this->paragraph->split( $block, $swapped, $openers );
+		$pieces = $this->paragraph->split( $block, $swapped, $openers, $composed );
 		if ( null === $pieces ) {
 			foreach ( $composed['runs'] as $run ) {
 				$translate( (string) $run['text'], false, true );
@@ -540,12 +514,15 @@ final class EtchFormat implements BlockFormat {
 	 * @return array<string,mixed>
 	 */
 	private static function swapTextAttrs( array $block, callable $translate ): array {
-		$attrs   = self::attrsOf( $block );
+		$attrs = self::attrsOf( $block );
+		if ( array() === $attrs ) {
+			return $block;
+		}
 		$names   = self::TEXT_ATTRS;
 		$changed = false;
-		foreach ( array_keys( $attrs ) as $attr ) {
-			if ( \ZeroLingua\Translate\Extractor::isZlTextAttr( (string) $attr ) ) {
-				$names[] = (string) $attr;
+		foreach ( $attrs as $attr => $_ ) {
+			if ( is_string( $attr ) && 0 === strncasecmp( $attr, 'data-zl-text-', 13 ) && \ZeroLingua\Translate\Extractor::isZlTextAttr( $attr ) ) {
+				$names[] = $attr;
 			}
 		}
 		foreach ( $names as $attr ) {
@@ -650,38 +627,42 @@ final class EtchFormat implements BlockFormat {
 			case 'etch/woo-cart':
 			case 'etch/woo-product':
 			case 'etch/woo-checkout':
-				$is_img   = self::isImgElement( $block );
-				$is_link  = self::isLinkElement( $block );
-				$is_src   = self::isSrcElement( $block );
 				$el_attrs = self::attrsOf( $block );
-				foreach ( self::URL_ATTRS as $attr ) {
-					$value = $el_attrs[ $attr ] ?? null;
-					if ( ! is_string( $value ) || ( 'href' === $attr && ! $is_link ) || ( 'src' === $attr && ! $is_src ) ) {
-						continue;
-					}
-					if ( $is_img && 'src' === $attr ) {
-						$orig_id = $this->media()->idFor( $value );
-						$lookup  = $orig_id > 0 ? ( $this->media()->urlFor( $orig_id ) ?: $value ) : $value;
-						$swapped = $translate( $lookup, true );
-						if ( ( null === $swapped || $swapped === $lookup ) && $lookup !== $value ) {
-							$swapped = $translate( $value, true );
+				if ( isset( $el_attrs['href'] ) || isset( $el_attrs['src'] ) ) {
+					$is_img  = isset( $el_attrs['src'] ) && self::isImgElement( $block );
+					$is_link = isset( $el_attrs['href'] ) && self::isLinkElement( $block );
+					$is_src  = isset( $el_attrs['src'] ) && self::isSrcElement( $block );
+					foreach ( self::URL_ATTRS as $attr ) {
+						$value = $el_attrs[ $attr ] ?? null;
+						if ( ! is_string( $value ) || ( 'href' === $attr && ! $is_link ) || ( 'src' === $attr && ! $is_src ) ) {
+							continue;
 						}
-						if ( null !== $swapped && $swapped !== $lookup && $swapped !== $value ) {
-							$block = $this->swapElementImg( $block, $swapped );
+						if ( $is_img && 'src' === $attr ) {
+							$orig_id = $this->media()->idFor( $value );
+							$lookup  = $orig_id > 0 ? ( $this->media()->urlFor( $orig_id ) ?: $value ) : $value;
+							$swapped = $translate( $lookup, true );
+							if ( ( null === $swapped || $swapped === $lookup ) && $lookup !== $value ) {
+								$swapped = $translate( $value, true );
+							}
+							if ( null !== $swapped && $swapped !== $lookup && $swapped !== $value ) {
+								$block = $this->swapElementImg( $block, $swapped );
+							}
+							continue;
 						}
-						continue;
-					}
-					if ( 'src' === $attr && self::isLocalPathOrFragment( $value ) ) {
-						continue;
-					}
-					$swapped = $translate( $value, true );
-					if ( null !== $swapped ) {
-						$cur_attrs          = self::attrsOf( $block );
-						$cur_attrs[ $attr ] = $swapped;
-						$block              = self::withElAttrs( $block, $cur_attrs );
+						if ( 'src' === $attr && self::isLocalPathOrFragment( $value ) ) {
+							continue;
+						}
+						$swapped = $translate( $value, true );
+						if ( null !== $swapped ) {
+							$cur_attrs          = self::attrsOf( $block );
+							$cur_attrs[ $attr ] = $swapped;
+							$block              = self::withElAttrs( $block, $cur_attrs );
+						}
 					}
 				}
-				$block = self::swapTextAttrs( $block, $translate );
+				if ( array() !== $el_attrs ) {
+					$block = self::swapTextAttrs( $block, $translate );
+				}
 				$block = $this->swapParagraph( $block, $translate, $prime );
 				break;
 

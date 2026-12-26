@@ -113,6 +113,10 @@ final class Commands {
 		if ( '' !== $said ) {
 			\WP_CLI::warning( $said );
 		}
+		$waits = self::strList( $report['not_served'] ?? null );
+		if ( array() !== $waits ) {
+			\WP_CLI::warning( sprintf( "%d translation(s) came in as drafts: their marks are not the original's, so the page keeps the original until you adjust each one and save it.\n  ", count( $waits ) ) . implode( "\n  ", $waits ) );
+		}
 		$other = array_map( static fn( array $e ): string => sprintf( '  %s «%s» → «%s» (%s)', self::str( $e['lang'] ?? '' ), self::str( $e['text'] ?? '' ), self::str( $e['kept'] ?? '' ), self::str( $e['id'] ?? '' ) ), $this->servedOtherwise( $run ) );
 		if ( array() !== $other ) {
 			\WP_CLI::warning( sprintf( "%d text(s) WPML served are served differently now; WPML's text is set aside. Choose it in the console («use this» changes the phrase everywhere) or: wp zero-lingua set-aside restore <id>\n", count( $other ) ) . implode( "\n", $other ) );
@@ -433,7 +437,10 @@ final class Commands {
 						$plan   = new Plan( $source, $this->extractor );
 						$built  = $plan->build();
 						if ( ! isset( $built['error'] ) ) {
-							update_option( Persisted::WPML_BRIEF, Brief::build( $built, $this->importer( $plan, $source )->unreviewed(), $source->groupCounts(), $source->fingerprint() ), false );
+							$importer            = $this->importer( $plan, $source );
+							$approve             = $importer->unreviewed();
+							$built['not_served'] = $importer->notServed();
+							update_option( Persisted::WPML_BRIEF, Brief::build( $built, $approve, $source->groupCounts(), $source->fingerprint() ), false );
 						}
 						return $built;
 					}
@@ -777,7 +784,26 @@ final class Commands {
 			$lines[] = sprintf( '  by hand: product «%s» (%d) looks like a copy WPML lost track of, but %s: it stays a product of its own. Merge or unpublish it by hand.', self::str( $p['title'] ?? '' ), self::num( $p['id'] ?? 0 ), self::str( $p['why'] ?? '' ) );
 		}
 		$c       = self::arr( $report['conflicts'] ?? null );
-		$lines[] = sprintf( 'MEMORY: %d rows over %d sources; %d rows with conflicting translations', self::num( $c['memory_rows'] ?? 0 ), self::num( $c['sources'] ?? 0 ), self::num( $c['conflicting_rows'] ?? 0 ) );
+		$lines[] = sprintf( 'MEMORY: %d rows over %d sources; %d rows with conflicting translations, %d translated differently by page (each page keeps its own)', self::num( $c['memory_rows'] ?? 0 ), self::num( $c['sources'] ?? 0 ), self::num( $c['conflicting_rows'] ?? 0 ), self::num( $c['own_rows'] ?? 0 ) );
+		foreach ( self::arr( $c['examples'] ?? null ) as $e ) {
+			$e      = self::arr( $e );
+			$pieces = array_map( static fn( mixed $v ): string => Plan::words( self::str( self::arr( $v )['text'] ?? '' ) ) . ' in ' . self::str( self::arr( $v )['pages'] ?? '' ), self::arr( $e['variants'] ?? null ) );
+			$lines[] = sprintf( '  %s, for %s: %s', self::str( $e['lang'] ?? '' ), Plan::words( self::str( $e['source'] ?? '' ) ), implode( ' / ', $pieces ) );
+		}
+		$waits   = self::strList( $report['not_served'] ?? null );
+		$lines[] = 'NOT SERVED: ' . count( $waits ) . ' translations have links or marks the original has not; each comes in as a draft and the page keeps the original until it is adjusted and saved';
+		foreach ( $waits as $wait ) {
+			$lines[] = '  ' . $wait;
+		}
+		$pages   = self::strList( $report['to_translate'] ?? null );
+		$lines[] = 'TO TRANSLATE: ' . count( $pages ) . ' pages have texts WPML\'s copy does not match one to one (how many, per language)';
+		foreach ( $pages as $page ) {
+			$lines[] = '  ' . $page;
+		}
+		$kept = self::strList( $report['original_only'] ?? null );
+		if ( array() !== $kept ) {
+			$lines[] = 'KEPT IN THE ORIGINAL: ' . implode( ', ', $kept ) . ' (WPML did not translate them; Settings → content)';
+		}
 		$lines[] = 'ALIASES: ' . (string) wp_json_encode( $report['aliases'] ?? array() );
 		$refs    = self::arr( $report['references'] ?? null );
 		if ( is_array( $refs['order_lines'] ?? null ) ) {

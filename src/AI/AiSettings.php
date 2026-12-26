@@ -27,6 +27,12 @@ final class AiSettings {
 	/** Supported providers. claude/openai/gemini/wp are LLMs; deepl is a dedicated MT API. */
 	public const PROVIDERS = array( 'claude', 'openai', 'gemini', 'deepl', 'wp' );
 
+	private string $last_refusal = '';
+
+	public function lastRefusal(): string {
+		return $this->last_refusal;
+	}
+
 	/** @return array<string,mixed> Stored option for THIS site alone (unmerged, used by all writes). */
 	public function rawAll(): array {
 		$value = get_option( self::OPTION );
@@ -71,9 +77,15 @@ final class AiSettings {
 	 * @var array<string,string>
 	 */
 	private const BULK_OF = array(
-		'claude-opus-5' => 'claude-sonnet-5',
-		'gpt-4o'        => 'gpt-4o-mini',
-		'gpt-4.1'       => 'gpt-4.1-mini',
+		'claude-sonnet-5-5' => 'claude-haiku-5-5',
+		'claude-opus-5-5'   => 'claude-sonnet-5-5',
+		'claude-opus-5'     => 'claude-sonnet-5',
+		'gpt-6.2-sol'       => 'gpt-6-luna',
+		'gpt-6.3-astra'     => 'gpt-6.2-sol',
+		'gpt-4o'            => 'gpt-4o-mini',
+		'gpt-4.1'           => 'gpt-4.1-mini',
+		'gemini-4-neon'     => 'gemini-3.8-flash',
+		'gemini-4-carbon'   => 'gemini-4-neon',
 	);
 
 	public static function defaultBulkModel( string $model ): string {
@@ -355,15 +367,39 @@ final class AiSettings {
 		return array( 'code' => 'unknown_field', 'message' => __( 'Unknown AI setting field.', 'zero-lingua' ) );
 	}
 
+	/** Whether a model id clearly belongs to another provider's catalog or naming prefix. */
+	public static function belongsToOtherProvider( string $model, string $provider ): bool {
+		if ( '' === $model || 'wp' === $provider ) {
+			return false;
+		}
+		if ( 'deepl' === $provider ) {
+			return true;
+		}
+		$choices = self::modelChoices();
+		if ( isset( $choices[ $provider ][ $model ] ) ) {
+			return false;
+		}
+		foreach ( $choices as $other => $list ) {
+			if ( $other !== $provider && isset( $list[ $model ] ) ) {
+				return true;
+			}
+		}
+		$low = strtolower( $model );
+		return ( 'claude' !== $provider && str_starts_with( $low, 'claude-' ) )
+			|| ( 'gemini' !== $provider && str_starts_with( $low, 'gemini-' ) )
+			|| ( 'openai' !== $provider && ( str_starts_with( $low, 'gpt-' ) || 1 === preg_match( '/^o[134](?:-|$)/', $low ) ) );
+	}
+
 	/**
 	 * @param array<string,mixed> $input
 	 */
 	public function save( array $input ): void {
-		$all             = $this->rawAll();
-		$had             = $all;
-		$before_provider = $this->provider();
-		$before_base_url = isset( $all['base_url'] ) && is_scalar( $all['base_url'] ) ? (string) $all['base_url'] : '';
-		$before_budgets  = is_array( $all['budgets'] ?? null ) ? $all['budgets'] : array();
+		$this->last_refusal = '';
+		$all                = $this->rawAll();
+		$had                = $all;
+		$before_provider    = $this->provider();
+		$before_base_url    = isset( $all['base_url'] ) && is_scalar( $all['base_url'] ) ? (string) $all['base_url'] : '';
+		$before_budgets     = is_array( $all['budgets'] ?? null ) ? $all['budgets'] : array();
 		// Each field is updated ONLY when present in $input, so the split Settings
 		// forms never clobber each other: the "context" tab saves context+formality,
 		// the "engine" tab saves provider/model/base_url/keys.
@@ -440,24 +476,42 @@ final class AiSettings {
 			}
 		}
 
-		// Only overwrite a key when a new value is provided (blank field keeps it).
+		// Never let another provider's model stick after switching provider (L2978).
+		$target_provider = in_array( $all['provider'] ?? null, self::PROVIDERS, true ) ? (string) $all['provider'] : $before_provider;
+		if ( $target_provider !== $before_provider ) {
+			if ( self::belongsToOtherProvider( is_scalar( $all['model'] ?? null ) ? (string) $all['model'] : '', $target_provider ) ) {
+				$all['model'] = '';
+			}
+			if ( self::belongsToOtherProvider( is_scalar( $all['bulk_model'] ?? null ) ? (string) $all['bulk_model'] : '', $target_provider ) ) {
+				$all['bulk_model'] = '';
+			}
+		}
+
+		// Only overwrite a key when a new value is provided (blank field keeps it); clear_keys removes explicitly.
 		$keys_changed = array();
 		$input_keys   = is_array( $input['keys'] ?? null ) ? $input['keys'] : array();
+		$clear_keys   = is_array( $input['clear_keys'] ?? null ) ? $input['clear_keys'] : array();
 		$stored_keys  = is_array( $all['keys'] ?? null ) ? $all['keys'] : array();
 		foreach ( self::PROVIDERS as $provider ) {
 			if ( 'wp' === $provider ) {
 				continue;
 			}
+			if ( in_array( $provider, $clear_keys, true ) && isset( $stored_keys[ $provider ] ) ) {
+				unset( $stored_keys[ $provider ] );
+				$all['keys']    = $stored_keys;
+				$keys_changed[] = $provider;
+				continue;
+			}
 			$key = is_scalar( $input_keys[ $provider ] ?? null ) ? trim( (string) $input_keys[ $provider ] ) : '';
 			if ( '' !== $key ) {
 				$encrypted = Secret::encrypt( $key );
-				// Fail closed: Secret::encrypt() returns '' when libsodium is missing
-				// (no encryption-at-rest). Keep the existing value rather than persist a
-				// UI key unencrypted — use the ZERO_LINGUA_*_API_KEY constants on such hosts.
+				// Fail closed when libsodium is missing and surface a clear refusal instead of silent drop.
 				if ( '' !== $encrypted ) {
 					$stored_keys[ $provider ] = $encrypted;
 					$all['keys']              = $stored_keys;
 					$keys_changed[]           = $provider;
+				} else {
+					$this->last_refusal = __( 'Could not encrypt the API key on this server (libsodium missing). Define the wp-config.php constant instead.', 'zero-lingua' );
 				}
 			}
 		}
@@ -511,11 +565,11 @@ final class AiSettings {
 	 */
 	public static function defaultModel( string $provider ): string {
 		return match ( $provider ) {
-			'claude' => 'claude-opus-5',
-			'openai' => 'gpt-4o',
-			'gemini' => 'gemini-2.0-flash',
+			'claude'      => 'claude-sonnet-5-5',
+			'openai'      => 'gpt-6.2-sol',
+			'gemini'      => 'gemini-4-neon',
 			'deepl', 'wp' => '', // DeepL has no model parameter; WordPress AI defaults to Automatic.
-			default       => 'claude-opus-5',
+			default       => 'claude-sonnet-5-5',
 		};
 	}
 
@@ -526,30 +580,32 @@ final class AiSettings {
 	 */
 	public static function modelChoices(): array {
 		return array(
-			// Flagship first: the head of this list is what defaultModel() answers (a unit test holds
-			// them together). Haiku 4.5 is the family's small model, not legacy; the 4.x/3.5 entries
-			// below it are kept so a site that chose one keeps working.
+			// Recommended default first (head of list = defaultModel()), followed by highest quality
+			// and fast/cheap tiers; legacy models remain selectable for sites already pinned to them.
 			'claude' => array(
-				'claude-opus-5'             => __( 'Claude Opus 5 — most capable', 'zero-lingua' ),
-				'claude-sonnet-5'           => __( 'Claude Sonnet 5 — balanced', 'zero-lingua' ),
-				'claude-haiku-4-5-20251001' => __( 'Claude Haiku 4.5 — smallest & cheapest', 'zero-lingua' ),
-				'claude-fable-5'            => __( 'Claude Fable 5', 'zero-lingua' ),
-				'claude-opus-4-8'           => __( 'Claude Opus 4.8 (legacy)', 'zero-lingua' ),
+				'claude-sonnet-5-5'         => __( 'Claude Sonnet 5.5 — balanced', 'zero-lingua' ),
+				'claude-opus-5-5'           => __( 'Claude Opus 5.5 — most capable', 'zero-lingua' ),
+				'claude-haiku-5-5'          => __( 'Claude Haiku 5.5 — fast & cheap', 'zero-lingua' ),
+				'claude-fable-5-2'          => __( 'Claude Fable 5.2', 'zero-lingua' ),
+				'claude-opus-5'             => __( 'Claude Opus 5 (legacy)', 'zero-lingua' ),
+				'claude-sonnet-5'           => __( 'Claude Sonnet 5 (legacy)', 'zero-lingua' ),
+				'claude-haiku-4-5-20251001' => __( 'Claude Haiku 4.5 (legacy)', 'zero-lingua' ),
 				'claude-sonnet-4-6'         => __( 'Claude Sonnet 4.6 (legacy)', 'zero-lingua' ),
-				'claude-3-5-haiku-latest'   => __( 'Claude 3.5 Haiku (legacy, cheap)', 'zero-lingua' ),
-				'claude-3-5-sonnet-latest'  => __( 'Claude 3.5 Sonnet (legacy)', 'zero-lingua' ),
 			),
 			'openai' => array(
-				'gpt-4o'      => __( 'GPT-4o', 'zero-lingua' ),
-				'gpt-4o-mini' => __( 'GPT-4o mini — small & cheap', 'zero-lingua' ),
-				'gpt-4.1'     => __( 'GPT-4.1', 'zero-lingua' ),
-				'gpt-4.1-mini' => __( 'GPT-4.1 mini — small & cheap', 'zero-lingua' ),
+				'gpt-6.2-sol'   => __( 'GPT-6.2 Sol — balanced', 'zero-lingua' ),
+				'gpt-6.3-astra' => __( 'GPT-6.3 Astra — most capable', 'zero-lingua' ),
+				'gpt-6-luna'    => __( 'GPT-6 Luna — fast & cheap', 'zero-lingua' ),
+				'gpt-6.1-terra' => __( 'GPT-6.1 Terra', 'zero-lingua' ),
+				'gpt-4.1'       => __( 'GPT-4.1 (legacy)', 'zero-lingua' ),
+				'gpt-4o'        => __( 'GPT-4o (legacy)', 'zero-lingua' ),
 			),
 			'gemini' => array(
-				'gemini-2.0-flash' => __( 'Gemini 2.0 Flash — fast & cheap', 'zero-lingua' ),
-				'gemini-2.5-flash' => __( 'Gemini 2.5 Flash — balanced', 'zero-lingua' ),
-				'gemini-2.5-pro'   => __( 'Gemini 2.5 Pro — most capable', 'zero-lingua' ),
-				'gemini-1.5-flash' => __( 'Gemini 1.5 Flash (legacy)', 'zero-lingua' ),
+				'gemini-4-neon'     => __( 'Gemini 4 Neon — balanced', 'zero-lingua' ),
+				'gemini-4-carbon'   => __( 'Gemini 4 Carbon — most capable', 'zero-lingua' ),
+				'gemini-3.8-flash'  => __( 'Gemini 3.8 Flash — fast & cheap', 'zero-lingua' ),
+				'gemini-4-hydrogen' => __( 'Gemini 4 Hydrogen', 'zero-lingua' ),
+				'gemini-helium'     => __( 'Gemini Helium', 'zero-lingua' ),
 			),
 			// DeepL has no model parameter on /translate — the key alone configures it.
 			'deepl' => array(),

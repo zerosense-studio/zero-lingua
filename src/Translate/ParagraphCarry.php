@@ -58,7 +58,9 @@ final class ParagraphCarry {
 		if ( ! is_string( $post->post_content ) || '' === $post->post_content ) {
 			return;
 		}
-		$this->carryBlocks( parse_blocks( $post->post_content ), $this->sinceFor( (int) $post->ID ), $this->skippedSince( (int) $post->ID ) );
+		if ( str_contains( $post->post_content, 'wp:etch/' ) ) {
+			$this->carryBlocks( parse_blocks( $post->post_content ), $this->sinceFor( (int) $post->ID ), $this->skippedSince( (int) $post->ID ) );
+		}
 		Recollector::forgive( (int) $post->ID );
 	}
 
@@ -115,7 +117,7 @@ final class ParagraphCarry {
 
 	/** The UNBOUNDED entry — for the seed, the real-DB check and a restored post, which say what they mean. */
 	public function carryPost( \WP_Post $post ): int {
-		if ( ! is_string( $post->post_content ) || '' === $post->post_content ) {
+		if ( ! is_string( $post->post_content ) || '' === $post->post_content || ! str_contains( $post->post_content, 'wp:etch/' ) ) {
 			return 0;
 		}
 		return $this->carryBlocks( parse_blocks( $post->post_content ) );
@@ -127,23 +129,72 @@ final class ParagraphCarry {
 	 * @param string|null             $skipped the stamp a SKIPPED post's past is carried under (skippedSince()): drafts, no lock
 	 */
 	public function carryBlocks( array $blocks, ?string $since = null, ?string $skipped = null ): int {
-		$written = 0;
+		$items = array();
+		$this->collectComposed( $blocks, $items );
+		if ( array() === $items ) {
+			return 0;
+		}
+		$all_runs   = array();
+		$all_wholes = array();
+		foreach ( $items as $item ) {
+			$all_wholes[ $item['whole_hash'] ] = true;
+			foreach ( $item['run_hashes'] as $h ) {
+				$all_runs[ $h ] = true;
+			}
+		}
+		$run_list     = array_keys( $all_runs );
+		$whole_list   = array_keys( $all_wholes );
+		$all_locked   = array() !== $run_list ? array_fill_keys( $this->tm->sources()->lockedAmong( $run_list, '' ), true ) : array();
+		$all_run_rows = array() !== $run_list ? $this->tm->rows()->translationRowsForHashes( $run_list ) : array();
+		$all_already  = array() !== $all_run_rows ? $this->tm->rows()->translationsForHashes( $whole_list ) : array();
+		$primed       = false;
+		$written      = 0;
+		try {
+			foreach ( $items as $item ) {
+				$written += $this->carry( $item, $all_locked, $all_run_rows, $all_already, $primed, $whole_list, $since, $skipped );
+			}
+		} finally {
+			if ( $primed ) {
+				$this->tm->sources()->unprimeSourceRows( $whole_list );
+			}
+		}
+		return $written;
+	}
+
+	/**
+	 * @param array<int|string,mixed> $blocks
+	 * @param list<array{block:array<string,mixed>,whole:array{skeleton:string,placeholders:array<int,string>,hash:string},whole_hash:string,by_path:array<string,string>,run_hashes:list<string>}> $items
+	 */
+	private function collectComposed( array $blocks, array &$items ): void {
 		foreach ( $blocks as $block ) {
-			// A `translate="no"` subtree is nobody's source text (NoTranslate): its paragraphs
-			// have no row to carry into, and their runs' old rows are not the page's work.
 			if ( ! is_array( $block ) || NoTranslate::block( $block ) ) {
 				continue;
 			}
 			$composed = $this->paragraph->compose( $block );
 			if ( null !== $composed ) {
-				$written += $this->carry( $block, $composed, $since, $skipped );
-				continue; // the runs are inside; nothing below is walked as its own unit
+				$whole = $this->extractor->unit( $composed['html'] );
+				if ( null !== $whole ) {
+					$by_path = array();
+					foreach ( $composed['runs'] as $run ) {
+						$unit = $this->extractor->unit( $run['text'] );
+						if ( null !== $unit ) {
+							$by_path[ $run['path'] ] = (string) $unit['hash'];
+						}
+					}
+					$items[] = array(
+						'block'      => $block,
+						'whole'      => $whole,
+						'whole_hash' => (string) $whole['hash'],
+						'by_path'    => $by_path,
+						'run_hashes' => array_values( array_unique( $by_path ) ),
+					);
+				}
+				continue;
 			}
 			if ( ! empty( $block['innerBlocks'] ) && is_array( $block['innerBlocks'] ) ) {
-				$written += $this->carryBlocks( $block['innerBlocks'], $since, $skipped );
+				$this->collectComposed( $block['innerBlocks'], $items );
 			}
 		}
-		return $written;
 	}
 
 	/**
@@ -154,154 +205,108 @@ final class ParagraphCarry {
 	 * @return array<int,string>
 	 */
 	public function composedHashes( array $blocks ): array {
-		$out = array();
-		foreach ( $blocks as $block ) {
-			if ( ! is_array( $block ) || NoTranslate::block( $block ) ) {
-				continue;
-			}
-			$composed = $this->paragraph->compose( $block );
-			if ( null !== $composed ) {
-				$unit = $this->extractor->unit( $composed['html'] );
-				if ( null !== $unit ) {
-					$out[] = (string) $unit['hash'];
-				}
-				continue;
-			}
-			if ( ! empty( $block['innerBlocks'] ) && is_array( $block['innerBlocks'] ) ) {
-				$out = array_merge( $out, $this->composedHashes( $block['innerBlocks'] ) );
-			}
-		}
-		return $out;
+		$items = array();
+		$this->collectComposed( $blocks, $items );
+		return array_column( $items, 'whole_hash' );
 	}
 
 	/**
-	 * @param array<string,mixed> $block
-	 * @param array{html:string,runs:array<int,array{path:string,text:string,lead:string,trail:string,index:int|null}>,tags:array<int,string>} $composed
+	 * @param array{block:array<string,mixed>,whole:array{skeleton:string,placeholders:array<int,string>,hash:string},whole_hash:string,by_path:array<string,string>,run_hashes:list<string>} $item
+	 * @param array<string,true>                                                                                                                                                            $all_locked
+	 * @param array<string,array<string,array{text:string,origin:string,review:string,locked:bool,ai_model:?string,updatedAt:string}>>                                                      $all_run_rows
+	 * @param array<string,array<string,string>>                                                                                                                                            $all_already
+	 * @param string[]                                                                                                                                                                      $whole_list
 	 */
-	private function carry( array $block, array $composed, ?string $since = null, ?string $skipped = null ): int {
-		$whole = $this->extractor->unit( $composed['html'] );
-		if ( null === $whole ) {
-			return 0;
-		}
-		$whole_hash = (string) $whole['hash'];
+	private function carry( array $item, array $all_locked, array $all_run_rows, array &$all_already, bool &$primed, array $whole_list, ?string $since = null, ?string $skipped = null ): int {
+		$block      = $item['block'];
+		$whole      = $item['whole'];
+		$whole_hash = $item['whole_hash'];
+		$by_path    = $item['by_path'];
+		$run_hashes = $item['run_hashes'];
 
-		// The runs' own identities — exactly what the per-run walker stored.
-		$by_path = array();
-		foreach ( $composed['runs'] as $run ) {
-			$unit = $this->extractor->unit( $run['text'] );
-			if ( null === $unit ) {
-				// A ROWLESS RUN — a lone `.` after a bold, a `«`. It never had a row,
-				// so it has nothing to carry and no hash to look up: its source bytes
-				// go into the composed translation untouched (the composer's `textFor`
-				// answers null for a path nobody named). Refusing the whole paragraph
-				// here would leave every sentence that ends after a mark uncarried.
-				continue;
-			}
-			$by_path[ $run['path'] ] = (string) $unit['hash'];
-		}
-		$run_hashes = array_values( array_unique( $by_path ) );
+		$source_locked = array_intersect_key( $all_locked, array_flip( $run_hashes ) );
+		$all_is_locked = count( $source_locked ) === count( $run_hashes );
 
-		// THE LOCK FIRST. A paragraph whose every run is «serve source» is usually
-		// one nobody ever translated — that is what the lock is for — so the decision
-		// cannot wait behind «is there anything to carry»: otherwise its composed row
-		// comes out unlocked and untranslated, the shape the AI queue translates.
-		$source_locked = array_fill_keys( $this->tm->sources()->lockedAmong( $run_hashes, '' ), true );
-		$all_locked    = count( $source_locked ) === count( $run_hashes );
-
-		// The composed row is upserted by the source collector a moment earlier in
-		// the closure; from the seed, or from a check, it may not be — so make sure,
-		// idempotently, with the producer that owns paragraphs. Only before the first
-		// write of THIS call: the carry runs on every save, and a save that carries
-		// nothing writes nothing.
 		$prepared = false;
-		$prepare  = function () use ( &$prepared, $whole_hash, $whole ): void {
+		$prepare  = function () use ( &$prepared, &$primed, $whole_list, $whole_hash, $whole ): void {
 			if ( ! $prepared ) {
-				$this->tm->sources()->upsertSource( $whole_hash, (string) $whole['skeleton'], false, Producer::POST );
+				if ( ! $primed ) {
+					$this->tm->sources()->primeSourceRows( $whole_list );
+					$primed = true;
+				}
+				if ( ! $this->tm->sources()->sourceRowHolds( $whole_hash, (string) $whole['skeleton'], false, Producer::POST ) ) {
+					$this->tm->sources()->upsertSource( $whole_hash, (string) $whole['skeleton'], false, Producer::POST );
+				}
 				$prepared = true;
 			}
 		};
 
-		// THE LOCK belongs to carrying the PAST: after the stamp a person may have
-		// unlocked the composed row on purpose, and nothing re-locks it — not even while
-		// carrying a skipped post's past on a site that settled since.
-		$lock_the_whole = $all_locked && null === $since && null === $skipped;
+		$lock_the_whole = $all_is_locked && null === $since && null === $skipped;
 
-		$texts = $this->tm->rows()->translationsForHashes( $run_hashes );
-		if ( array() === $texts ) {
-			if ( $lock_the_whole ) {
-				$prepare();
-				$this->tm->sources()->setLocked( array( $whole_hash ), true );
-			}
-			return 0; // nothing was ever translated here: nothing to carry, nothing to invent
-		}
 		$langs = array();
-		foreach ( $texts as $per_lang ) {
-			foreach ( array_keys( $per_lang ) as $lang ) {
-				$langs[ (string) $lang ] = true;
-			}
-		}
-		$never = array(); // runs with a translation in NO language: names
+		$never = array();
 		foreach ( $run_hashes as $hash ) {
-			if ( ! isset( $texts[ $hash ] ) || array() === $texts[ $hash ] ) {
+			$per_lang = $all_run_rows[ $hash ] ?? array();
+			if ( array() === $per_lang ) {
 				$never[ $hash ] = true;
+			} else {
+				foreach ( array_keys( $per_lang ) as $lang ) {
+					$langs[ (string) $lang ] = true;
+				}
 			}
 		}
-
-		$already = $this->tm->rows()->translationsForHashes( array( $whole_hash ) )[ $whole_hash ] ?? array();
-		// When each piece's translation was written — asked only after the stamp, when
-		// it is the whole question.
-		$written_at = null === $since ? array() : $this->tm->rows()->translationMetaForHashes( $run_hashes );
-
 		if ( $lock_the_whole ) {
 			$prepare();
 			$this->tm->sources()->setLocked( array( $whole_hash ), true );
 		}
+		if ( array() === $langs ) {
+			return 0;
+		}
+
+		$already = $all_already[ $whole_hash ] ?? array();
 
 		$written = 0;
 		foreach ( array_keys( $langs ) as $lang ) {
 			if ( isset( $already[ $lang ] ) ) {
-				continue; // never over a later hand
+				continue;
 			}
-			$rows      = $this->tm->rows()->rowsForUndo( $run_hashes, $lang );
-			$named     = 0; // runs resolved as names: source bytes, and a draft to look at
-			$locked_in = 0; // runs resolved by their own source lock: source bytes, by decision
-			$newer     = 0; // pieces whose translation was written after the stamp: the evidence
-			$older     = 0; // …and pieces from before it, which ride along only as a proposal
+			$rows      = array();
+			$named     = 0;
+			$locked_in = 0;
+			$newer     = 0;
+			$older     = 0;
 			foreach ( $run_hashes as $hash ) {
 				if ( isset( $source_locked[ $hash ] ) ) {
-					++$locked_in; // its source bytes go in whatever translation it has
+					++$locked_in;
 					continue;
 				}
-				if ( isset( $rows[ $hash ] ) && '' !== trim( (string) $rows[ $hash ]['text'] ) ) {
+				$row = $all_run_rows[ $hash ][ $lang ] ?? null;
+				if ( null !== $row && '' !== trim( (string) $row['text'] ) ) {
+					$rows[ $hash ] = $row;
 					if ( null !== $since ) {
-						// `>=`, THE STAMP'S OWN SECOND INCLUDED: a DATETIME cannot say whether a
-						// write in that second came before or after the stamp, and `>` would read
-						// an edit made in it as old for ever. Erring towards
-						// carrying costs nothing a person did: a composed row that already has
-						// a translation is never written over.
-						if ( (string) ( $written_at[ $hash ][ $lang ]['updatedAt'] ?? '' ) >= $since ) {
+						if ( (string) $row['updatedAt'] >= $since ) {
 							++$newer;
 						} else {
 							++$older;
 						}
 					}
-					continue; // translated in this language
+					continue;
 				}
 				if ( isset( $never[ $hash ] ) ) {
 					++$named;
 					continue;
 				}
-				continue 2; // unfinished in this language: nothing is written for it
+				continue 2;
 			}
 			if ( null !== $since && 0 === $newer ) {
-				continue; // the past was carried, or deliberately left: no piece moved since
+				continue;
 			}
 			$translated = $this->paragraph->compose(
 				$block,
 				static function ( string $path ) use ( $by_path, $rows, $source_locked ): ?string {
 					$hash = $by_path[ $path ] ?? '';
 					if ( isset( $source_locked[ $hash ] ) || ! isset( $rows[ $hash ] ) ) {
-						return null; // keep the source bytes
+						return null;
 					}
 					return (string) $rows[ $hash ]['text'];
 				}
@@ -311,22 +316,16 @@ final class ParagraphCarry {
 			}
 			$text = (string) $translated['html'];
 			if ( null !== TranslationWrite::guardText( TranslationWrite::verdicts( (string) $whole['skeleton'], $text ) ) ) {
-				continue; // by construction impossible; asserted because a write is a write
+				continue;
 			}
-			$fold = self::fold( array_values( array_intersect_key( $rows, array_fill_keys( $run_hashes, true ) ) ) );
-			// A name carried as source bytes, or — after the stamp — an OLD piece riding
-			// along with a newer one, or a skipped post's past on a site that settled since:
-			// a draft a person approves (THE EDGE, class docblock).
+			$fold   = self::fold( array_values( $rows ) );
 			$review = ( $named > 0 || $older > 0 || null !== $skipped ) ? TranslationMemory::REVIEW_DRAFT : $fold['review'];
 			$prepare();
-			// Only where the composed row is STILL absent: «never over a later hand» was checked
-			// above, and an AI translation may have landed since.
 			if ( $this->tm->writer()->setTranslation( $whole_hash, $lang, $text, $fold['origin'], $review, $fold['ai_model'], null, TranslationMemory::WRITE_IF_ABSENT ) ) {
 				++$written;
+				$all_already[ $whole_hash ][ $lang ] = $text;
 				$this->holes += $named + $locked_in;
-				// «Human only» on the composed translation when a run was, or when it
-				// holds a locked run's source bytes that no verb may rewrite.
-				if ( $fold['locked'] || ( $locked_in > 0 && ! $all_locked ) ) {
+				if ( $fold['locked'] || ( $locked_in > 0 && ! $all_is_locked ) ) {
 					$this->tm->writer()->setTranslationLocked( $whole_hash, $lang, true );
 				}
 			}

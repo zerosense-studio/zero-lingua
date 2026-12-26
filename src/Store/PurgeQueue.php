@@ -10,6 +10,7 @@ declare(strict_types=1);
 namespace ZeroLingua\Store;
 
 use ZeroLingua\Core\Hooks;
+use ZeroLingua\Core\Retry;
 
 final class PurgeQueue {
 
@@ -40,11 +41,14 @@ final class PurgeQueue {
 		$this->state->status_primed  = array();
 		$this->state->status_scanned = array();
 		$this->state->served_texts   = array();
+		$this->state->own            = array();
 		$this->state->raw            = array();
 		$this->state->owed_posts     = array();
 		if ( ! $served ) {
 			return;
 		}
+		Retry::open( Retry::HASH, $hash );
+		ServingPack::bump();
 		$bid = self::blogId();
 		if ( null === $this->dirty_blog || $this->dirty_blog === $bid ) {
 			$this->dirty_blog     = $bid;
@@ -110,6 +114,12 @@ final class PurgeQueue {
 			foreach ( (array) $wpdb->get_col( $wpdb->prepare( "SELECT DISTINCT post_id FROM {$map} WHERE hash IN ({$placeholders})", ...$chunk ) ) as $post_id ) { // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- the IN list is built of %s above
 				$post_ids[ (int) $post_id ] = (int) $post_id;
 			}
+			if ( MemoryState::readFailed() ) { // whose pages these are is not known: a minute later, and not every page now
+				$hashes = array_diff( $hashes, array_filter( $chunk, static fn( string $hash ): bool => Retry::later( Retry::HASH, $hash ) ) );
+			}
+		}
+		if ( array() === $hashes ) {
+			return;
 		}
 		$post_ids = array_values( $post_ids );
 
@@ -129,6 +139,6 @@ final class PurgeQueue {
 		 * @param int[]    $post_ids Posts whose translated pages are now stale.
 		 * @param string[] $hashes   Source-string hashes that changed.
 		 */
-		Hooks::action( 'zero_lingua/translation_purge', $post_ids, $hashes );
+		Hooks::action( 'zero_lingua/translation_purge', $post_ids, array_values( $hashes ) );
 	}
 }

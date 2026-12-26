@@ -460,7 +460,7 @@ final class SettingsText {
 	 * @return mixed
 	 */
 	public function gatewayText( $text ) {
-		if ( ! is_string( $text ) || '' === trim( $text ) || ! $this->context->translating() ) {
+		if ( ! $this->context->translating() || ! is_string( $text ) || '' === trim( $text ) ) {
 			return $text;
 		}
 		$this->primeGateways( $this->context->code() );

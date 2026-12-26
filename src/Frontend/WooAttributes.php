@@ -107,7 +107,9 @@ final class WooAttributes {
 		add_action( 'woocommerce_attribute_deleted', array( $this, 'collectLabels' ), 10, 0 );
 			// Backfill and self-heal for attributes that predate the plugin; the stamp
 			// compare returns before any write.
-		add_action( 'admin_init', array( $this, 'collectLabels' ) );
+		if ( ! wp_doing_ajax() ) {
+			add_action( 'admin_init', array( $this, 'collectLabels' ) );
+		}
 	}
 
 	/**
@@ -221,7 +223,7 @@ final class WooAttributes {
 	 * @return mixed
 	 */
 	public function label( $label, $name = '', $product = '' ) {
-		if ( ! is_string( $label ) || '' === trim( $label ) || ! $this->context->translating() ) {
+		if ( ! $this->context->translating() || ! is_string( $label ) || '' === trim( $label ) ) {
 			return $label;
 		}
 		$served = $this->resolver->translateText( $label, $this->context->code() );
@@ -313,7 +315,7 @@ final class WooAttributes {
 	 * @return mixed
 	 */
 	public function option( $name, $term = null, $attribute = '', $product = null ) {
-		if ( null !== $term || ! is_string( $name ) || '' === trim( $name ) || ! $this->context->translating() ) {
+		if ( null !== $term || ! $this->context->translating() || ! is_string( $name ) || '' === trim( $name ) ) {
 			return $name;
 		}
 		return $this->resolver->translateText( $name, $this->context->code() ) ?? $name;

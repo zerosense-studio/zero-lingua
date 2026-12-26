@@ -30,6 +30,9 @@ final class Hasher {
 	 * @return array{0:string,1:array<int,string>} [skeleton, placeholders]
 	 */
 	public function skeleton( string $text, ?callable $literal = null ): array {
+		if ( false === strpbrk( $text, '{[' ) ) {
+			return array( $text, array() );
+		}
 		$placeholders = array();
 
 		$skeleton = preg_replace_callback(
@@ -50,6 +53,9 @@ final class Hasher {
 
 	/** Remove placeholder tokens, leaving only the literal text (for filtering). */
 	public function stripTokens( string $skeleton ): string {
+		if ( ! str_contains( $skeleton, "\u{27E6}" ) ) {
+			return trim( $skeleton );
+		}
 		return trim( (string) preg_replace( self::TOKEN_RE, '', $skeleton ) );
 	}
 
@@ -62,6 +68,9 @@ final class Hasher {
 	 */
 	public function reinject( string $translatedSkeleton, array $placeholders ): ?string {
 		if ( empty( $placeholders ) ) {
+			if ( ! str_contains( $translatedSkeleton, "\u{27E6}" ) ) {
+				return $translatedSkeleton;
+			}
 			return preg_match( self::TOKEN_RE, $translatedSkeleton ) ? null : $translatedSkeleton;
 		}
 
@@ -126,10 +135,10 @@ final class Hasher {
 
 	/**
 	 * Fold typographic quotes/dashes/ellipsis and collapse whitespace for `⟦n⟧` hole matching.
-	 * Pure PHP, zero WP calls; JS twin: `feHoleNorm()` in assets/src/panel/shared.js.
+	 * Pure PHP, zero WP calls; JS twin: `feHoleNorm()` in assets/src/panel/text-pure.ts.
 	 */
 	public static function foldHoleText( string $text ): string {
-		$text = (string) preg_replace( array( '/[\x{2018}\x{2019}\x{201A}\x{201B}\x{2032}]/u', '/[\x{201C}\x{201D}\x{201E}\x{201F}\x{2033}]/u', '/[\x{2013}\x{2014}]|-{2,3}/u', '/\x{2026}/u', '/\s+/u' ), array( "'", '"', '-', '...', ' ' ), $text );
+		$text = (string) preg_replace( array( '/[\x{2018}\x{2019}\x{201A}\x{201B}\x{2032}]/u', '/[\x{201C}\x{201D}\x{201E}\x{201F}\x{2033}]|\x{AB}\s*|\s*\x{BB}/u', '/[\x{2013}\x{2014}]|-{2,3}/u', '/\x{2026}/u', '/(?<=\d)\x{D7}(?=\d)/u', '/\s+/u' ), array( "'", '"', '-', '...', 'x', ' ' ), $text );
 		return trim( $text );
 	}
 

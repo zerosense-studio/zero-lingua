@@ -62,8 +62,12 @@ final class Removal {
 		if ( array() === $batch ) {
 			return array( 'after' => $after, 'deleted' => 0, 'done' => true );
 		}
-		$upto    = (string) end( $batch );
-		$aside   = array_merge( $this->setAside->asideHashesIn( $after, $upto ), array_filter( $batch, static fn( string $h ): bool => isset( $claimed[ $h ] ) ) );
+		$upto  = (string) end( $batch );
+		$aside = $this->setAside->asideHashesIn( $after, $upto );
+		if ( MemoryState::readFailed() ) {
+			return array( 'after' => $after, 'deleted' => 0, 'done' => true ); // whose text is set aside is unknown: nothing goes today
+		}
+		$aside   = array_merge( $aside, array_filter( $batch, static fn( string $h ): bool => isset( $claimed[ $h ] ) ) );
 		$written = Schema::has( Schema::WRITTEN_IN_SINCE ) ? " AND s.written_in = ''" : '';
 		$deleted = (int) $wpdb->query( $wpdb->prepare( "DELETE s FROM {$s} s WHERE s.hash > %s AND s.hash <= %s AND s.locked = 0{$written} AND ( s.is_global = 0 AND ( s.producers & " . ( Producer::FIELD | Producer::POST ) . " ) <> " . Producer::FIELD . " AND s.updated_at < NOW() - INTERVAL %d DAY" . ( null === $claimed ? '' : ' OR s.is_global = 1 AND s.producers <> 0 AND ( s.producers | ' . Producer::RECLAIMABLE . ' ) = ' . Producer::RECLAIMABLE . ' AND s.updated_at < NOW() - INTERVAL ' . max( $days, 30 ) . ' DAY' ) . " ) AND s.hash NOT IN (" . implode( ',', array_fill( 0, count( $aside ) + 1, '%s' ) ) . ') AND NOT EXISTS (SELECT 1 FROM ' . Schema::translations() . ' t WHERE t.hash = s.hash) AND NOT EXISTS (SELECT 1 FROM ' . Schema::history() . " h WHERE h.hash = s.hash AND h.created_at > NOW() - INTERVAL {$days} DAY) AND NOT EXISTS (SELECT 1 FROM " . Schema::stringPost() . ' m WHERE m.hash = s.hash) AND NOT EXISTS (SELECT 1 FROM ' . Schema::paragraphRuns() . ' r WHERE r.run = s.hash) AND NOT EXISTS (SELECT 1 FROM ' . Schema::termClaims() . ' c WHERE c.hash = s.hash)', $after, $upto, $days, '', ...array_values( $aside ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.DirectDatabaseQuery
 		return array( 'after' => $upto, 'deleted' => $deleted, 'done' => count( $batch ) < $limit );

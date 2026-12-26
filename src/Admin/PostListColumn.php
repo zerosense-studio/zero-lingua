@@ -16,6 +16,7 @@ use ZeroLingua\Brand;
 use ZeroLingua\Lang\ContentLanguages;
 use ZeroLingua\Lang\Registry;
 use ZeroLingua\Routing\LocalizedUrl;
+use ZeroLingua\Seo\OriginalOnly;
 use ZeroLingua\Store\PostAbsent;
 use ZeroLingua\Translate\Status;
 
@@ -117,10 +118,13 @@ final class PostListColumn {
 	}
 
 	/**
-	 * @param array<string,string> $columns
-	 * @return array<string,string>
+	 * @param mixed $columns array<string,string>
+	 * @return mixed
 	 */
-	public function addColumn( array $columns ): array {
+	public function addColumn( $columns ) {
+		if ( ! is_array( $columns ) ) {
+			return $columns; // another plugin's callback returned nothing
+		}
 		// Insert before the date column when present, else append.
 		$out = array();
 		foreach ( $columns as $key => $label ) {
@@ -144,7 +148,7 @@ final class PostListColumn {
 		// PHP, and priming all of them would parse the site per visit, so ListSlice works
 		// out the shown rows the way WordPress does.
 		if ( array() === $this->hashes && array() !== $this->screenIds() ) {
-			$this->hashes = $this->status->primeRows( $this->screenIds(), array_map( static fn( array $lang ): string => isset( $lang['code'] ) && is_scalar( $lang['code'] ) ? (string) $lang['code'] : '', $this->targets() ) );
+			$this->hashes = $this->status->primeRows( $this->screenIds(), array_map( static fn( array $lang ): string => isset( $lang['code'] ) && is_scalar( $lang['code'] ) ? (string) $lang['code'] : '', $this->targets() ), false );
 		}
 		$set   = null !== $this->languages ? $this->languages->setOf( PostAbsent::POST, $post_id ) : null;
 		$r301  = null !== $set && null !== $this->languages ? $this->languages->redirectsOf( PostAbsent::POST, $post_id ) : array();
@@ -179,7 +183,7 @@ final class PostListColumn {
 		}
 
 		// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped inside TermListColumn::listCell()
-		echo TermListColumn::listCell( $items, $tag, __( 'Open in Zerø Lingua (new tab) · counts this page’s own texts', 'zero-lingua' ) );
+		echo TermListColumn::listCell( $items, $tag, __( 'Open in Zerø Lingua (new tab) · counts this page’s own texts', 'zero-lingua' ), OriginalOnly::covers( PostAbsent::POST, $post_id ) );
 	}
 
 	/**
@@ -196,7 +200,7 @@ final class PostListColumn {
 		$ids   = array_map( static fn( $p ): int => (int) ( $p->ID ?? 0 ), $posts );
 		$per   = self::perPage();
 		if ( $per <= 0 ) {
-			return $this->screen_ids = array();
+			return $this->screen_ids = count( $ids ) <= 100 ? $ids : array();
 		}
 		if ( count( $ids ) > $per ) {
 			// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only: which rows WordPress is about to print, the same test it makes
@@ -284,8 +288,8 @@ final class PostListColumn {
 		$sql = null;
 		add_filter(
 			'posts_where',
-			function ( string $where, \WP_Query $q ) use ( $query, $code, $state, $screen_type, &$sql ): string {
-				if ( $q !== $query ) {
+			function ( $where, $q ) use ( $query, $code, $state, $screen_type, &$sql ) {
+				if ( $q !== $query || ! is_string( $where ) ) {
 					return $where;
 				}
 				global $wpdb;
@@ -310,8 +314,8 @@ final class PostListColumn {
 		$sql = null;
 		add_filter(
 			'posts_where',
-			function ( string $where, \WP_Query $q ) use ( $query, &$sql ): string {
-				if ( $q !== $query || null === $this->written ) {
+			function ( $where, $q ) use ( $query, &$sql ) {
+				if ( $q !== $query || ! is_string( $where ) || null === $this->written ) {
 					return $where;
 				}
 				global $wpdb;

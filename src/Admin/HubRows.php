@@ -22,6 +22,7 @@ use ZeroLingua\Routing\LocalizedUrl;
 use ZeroLingua\Routing\RoutesCollector;
 use ZeroLingua\Routing\TermRoutesCollector;
 use ZeroLingua\Security\Authz;
+use ZeroLingua\Store\PostAbsent;
 use ZeroLingua\Store\Producer;
 use ZeroLingua\Store\Routes;
 use ZeroLingua\Store\TranslationMemory;
@@ -307,7 +308,7 @@ final class HubRows {
 		return array(
 			'slug'       => ( null !== $path && '' !== $path ) ? basename( $path ) : $post_name,
 			'slugCustom' => isset( $overrides[ $code ] ),
-			'slugAuto'   => isset( $overrides[ $code ] ) ? $this->term_routes_collector->translatedSlug( $post_ttl, $code ) : null,
+			'slugAuto'   => isset( $overrides[ $code ] ) ? $this->term_routes_collector->translatedSlug( $post_ttl, $code, PostAbsent::POST, $post_id ) : null,
 			'esUrl'      => $this->esUrl( $post_id, $lang ),
 		);
 	}
@@ -399,6 +400,9 @@ final class HubRows {
 		if ( $producers & Producer::COOKIE ) {
 			return __( 'Cookie banner', 'zero-lingua' );
 		}
+		if ( $producers & Producer::SCRIPT ) {
+			return __( 'Written by a script', 'zero-lingua' );
+		}
 		if ( $producers & Producer::WOO ) {
 			return __( 'No longer a WooCommerce attribute', 'zero-lingua' );
 		}
@@ -478,11 +482,11 @@ final class HubRows {
 		$rows = array();
 		foreach ( $non_default as $lang ) {
 			$code   = self::str( $lang['code'] ?? '' );
-			$rows[] = $this->langRow( $lang, $hashes )
+			$rows[] = $this->langRow( $lang, $hashes, 0, (int) $term->term_id )
 				+ array(
 					'slug'       => $this->term_slugs[ (int) $term->term_id ][ $code ] ?? $this->term_routes_collector->slugFor( $term, $code ),
 					'slugCustom' => isset( $overrides[ $code ] ),
-					'slugAuto'   => isset( $overrides[ $code ] ) ? $this->term_routes_collector->translatedSlug( (string) $term->name, $code ) : null,
+					'slugAuto'   => isset( $overrides[ $code ] ) ? $this->term_routes_collector->translatedSlug( (string) $term->name, $code, PostAbsent::TERM, $term->term_id ) : null,
 					'esUrl'      => $this->urls->forTerm( $term, $lang ),
 				);
 		}
@@ -615,8 +619,8 @@ final class HubRows {
 	 * @param string[]            $hashes
 	 * @return array<string,mixed>
 	 */
-	private function langRow( array $lang, array $hashes, int $post_id = 0 ): array {
-		$c = $this->status->completenessOf( $hashes, self::str( $lang['code'] ?? '' ), $post_id );
+	private function langRow( array $lang, array $hashes, int $post_id = 0, int $term_id = 0 ): array {
+		$c = $this->status->completenessOf( $hashes, self::str( $lang['code'] ?? '' ), $post_id, $term_id );
 		return $this->langChip( $lang ) + array( 'status' => self::word( $c ) ) + self::counts( $c ) + ( $post_id > 0 ? array( 'loops' => $c['loops'] ?? array(), 'loopsDrafts' => $c['loopsDrafts'] ?? array() ) : array() );
 	}
 
@@ -714,6 +718,7 @@ final class HubRows {
 	 * @param array<int,array<string,mixed>> $non_default
 	 */
 	public function primeTermSlugs( array $terms, array $non_default ): void {
+		$this->status->primeTerms( $terms );
 		$this->term_slugs += $this->term_routes_collector->slugsFor( $terms, array_map( static fn( array $l ): string => self::str( $l['code'] ?? '' ), $non_default ) );
 	}
 

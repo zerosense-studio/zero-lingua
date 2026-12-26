@@ -13,6 +13,7 @@ use ZeroLingua\Frontend\CodeStrings;
 use ZeroLingua\Lang\Context;
 use ZeroLingua\Lang\Registry;
 use ZeroLingua\Store\IdAliases;
+use ZeroLingua\Store\ServingPack;
 use ZeroLingua\Translate\ClassicContent;
 
 final class OrderItemText {
@@ -133,7 +134,7 @@ final class OrderItemText {
 		$lang   = $this->context->code();
 		$stored = array_map( static fn( string $name ): string => html_entity_decode( $name, ENT_QUOTES | ENT_HTML5, 'UTF-8' ), $names );
 		$posts  = $this->storePosts( $rows );
-		if ( null !== $this->prime ) {
+		if ( null !== $this->prime && ! ServingPack::coversChain( $lang ) ) {
 			( $this->prime )( array_values( array_unique( array_merge( $stored, self::descriptionTexts( $posts ) ) ) ), $lang );
 		}
 		$this->storeDescriptions( $rows, $posts, $lang );
@@ -196,9 +197,19 @@ final class OrderItemText {
 	 * @return array<int,\WP_Post>
 	 */
 	private function storePosts( array $rows ): array {
-		$posts = array();
+		$ids = array();
 		foreach ( $rows as $r => $row ) {
-			$post = is_array( $row ) && isset( $row['short_description'], $row['description'] ) ? get_post( (int) ( $row['id'] ?? 0 ) ) : null;
+			$id = is_array( $row ) && isset( $row['short_description'], $row['description'] ) ? (int) ( $row['id'] ?? 0 ) : 0;
+			if ( $id > 0 ) {
+				$ids[ $r ] = $id;
+			}
+		}
+		if ( array() !== $ids && function_exists( '_prime_post_caches' ) ) {
+			_prime_post_caches( array_values( array_unique( $ids ) ), false, false );
+		}
+		$posts = array();
+		foreach ( $ids as $r => $id ) {
+			$post = get_post( $id );
 			if ( $post instanceof \WP_Post && 'product' === $post->post_type && ! post_password_required( $post ) ) {
 				$posts[ $r ] = $post;
 			}
@@ -217,13 +228,9 @@ final class OrderItemText {
 		$texts = array();
 		foreach ( $posts as $post ) {
 			$texts[] = (string) $post->post_excerpt;
-			ClassicContent::swap(
-				(string) $post->post_content,
-				static function ( string $piece ) use ( &$texts ): ?string {
-					$texts[] = $piece;
-					return null;
-				}
-			);
+			if ( '' !== trim( (string) $post->post_content ) ) {
+				ClassicContent::swap( (string) $post->post_content, static function ( string $piece ) use ( &$texts ): ?string { $texts[] = $piece; return null; } );
+			}
 		}
 		return $texts;
 	}
@@ -241,9 +248,10 @@ final class OrderItemText {
 				continue;
 			}
 			$short = (string) $post->post_excerpt;
+			$body  = (string) $post->post_content;
 			$texts = array(
 				'short_description' => array( $short, '' === trim( $short ) ? $short : ( ( $this->translate )( $short, $lang ) ?? $short ) ),
-				'description'       => array( (string) $post->post_content, ClassicContent::swap( (string) $post->post_content, fn( string $v ): ?string => ( $this->translate )( $v, $lang ) ) ),
+				'description'       => array( $body, '' === trim( $body ) ? $body : ClassicContent::swap( $body, fn( string $v ): ?string => ( $this->translate )( $v, $lang ) ) ),
 			);
 			foreach ( $texts as $key => [ $stored, $served ] ) {
 				if ( $served !== $stored && is_array( $rows[ $r ] ) ) {
@@ -336,9 +344,13 @@ final class OrderItemText {
 		return $this->withName( $html, $line );
 	}
 
-	/** Prime catalog names together before Woo builds a separate aria-label for each product. */
-	public function primeProductNames( \WP_Query $query ): void {
-		if ( null === $this->prime || ! $this->context->translating() ) {
+	/**
+	 * Prime catalog names together before Woo builds a separate aria-label for each product.
+	 *
+	 * @param mixed $query \WP_Query, or nothing where a theme fires `loop_start` by hand
+	 */
+	public function primeProductNames( $query = null ): void {
+		if ( ! $query instanceof \WP_Query || null === $this->prime || ! $this->context->translating() || ServingPack::coversChain( $this->context->code() ) ) {
 			return;
 		}
 		$titles = array();
@@ -775,18 +787,12 @@ final class OrderItemText {
 	}
 
 	private static function lineName( object $line ): string {
-		if ( ! method_exists( $line, 'get_name' ) ) {
-			return '';
-		}
-		$name = $line->get_name();
+		$name = method_exists( $line, 'get_name' ) ? $line->get_name() : '';
 		return is_scalar( $name ) ? (string) $name : '';
 	}
 
 	private static function lineProductId( object $line ): int {
-		if ( ! method_exists( $line, 'get_product_id' ) ) {
-			return 0;
-		}
-		$id = $line->get_product_id();
+		$id = method_exists( $line, 'get_product_id' ) ? $line->get_product_id() : 0;
 		return is_numeric( $id ) ? (int) $id : 0;
 	}
 

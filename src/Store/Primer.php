@@ -105,6 +105,16 @@ final class Primer {
 	 */
 	public function primeForPosts( array $post_ids, string $lang ): array {
 		$this->syncBlog();
+		if ( '' !== $lang && ServingPack::coversChain( $lang ) ) {
+			$out = array();
+			foreach ( self::primeIds( $post_ids ) as $post_id ) {
+				$this->primed_posts[ $post_id . '|' . $lang ] = 1;
+				unset( $this->state->expected[ $post_id ] );
+				$out[ $post_id ] = 1;
+			}
+			$this->state->expected = array();
+			return $out;
+		}
 		$out   = array();
 		$need  = array();
 		$asked = array();
@@ -216,6 +226,7 @@ final class Primer {
 				$stext  = null !== $srow ? (string) $srow['text'] : $text;
 				$sorder = null !== $srow ? ( isset( $srow['mark_order'] ) ? (string) $srow['mark_order'] : null ) : $order;
 				$this->state->remember( $skey, $stext, $sorder, false );
+				$this->state->own[ $skey ] = null !== $srow ? $stext : null; // and with it: every row this post has for the text is read
 				if ( null !== $srow ) {
 					$cached[ $skey ] = MemoryState::toCache( $stext, $sorder );
 					if ( null === $post_served && ( null === $def_served || $l === $lang ) ) {
@@ -233,6 +244,7 @@ final class Primer {
 					$ctext  = (string) $crow['text'];
 					$corder = isset( $crow['mark_order'] ) ? (string) $crow['mark_order'] : null;
 					$this->state->remember( $ckey, $ctext, $corder, false );
+					$this->state->own[ $ckey ] = $ctext;
 					$cached[ $ckey ] = MemoryState::toCache( $ctext, $corder );
 				}
 			}
@@ -250,6 +262,9 @@ final class Primer {
 					if ( null !== $crow && '' !== trim( (string) $crow['text'], ' ' ) ) {
 						$this->state->served_texts[ $owner . '|' . $lang ][] = (string) $crow['text'];
 						break;
+					}
+					if ( isset( $best[ $l ][ $pk ] ) ) {
+						break; // this language says it: what a post keeps in the one it falls back to is not served
 					}
 				}
 			}
@@ -327,11 +342,16 @@ final class Primer {
 		// A post nobody primed is asked as before.
 		$rows = array();
 		$ask  = array();
-		foreach ( $ids as $id ) {
-			if ( isset( $this->state->served_texts[ $id . '|' . $lang ] ) ) {
-				array_push( $rows, ...$this->state->served_texts[ $id . '|' . $lang ] );
-			} else {
-				$ask[] = $id;
+		$from_pack = $this->servedTextsFromPack( $ids, $lang );
+		if ( null !== $from_pack ) {
+			$rows = $from_pack;
+		} else {
+			foreach ( $ids as $id ) {
+				if ( isset( $this->state->served_texts[ $id . '|' . $lang ] ) ) {
+					array_push( $rows, ...$this->state->served_texts[ $id . '|' . $lang ] );
+				} else {
+					$ask[] = $id;
+				}
 			}
 		}
 		if ( array() !== $ask ) {
@@ -342,15 +362,17 @@ final class Primer {
 			$placeholders = MemoryState::placeholders( count( $ask ), '%d' );
 			$langs        = self::langChain( $lang );
 			$lang_sql     = self::langSql( $langs, 't.lang' );
+			$marks        = MemoryState::placeholders( count( $langs ) );
+			$first        = count( $langs ) > 1 ? " AND NOT EXISTS ( SELECT 1 FROM {$translations} f WHERE f.hash = t.hash AND FIELD( f.lang, {$marks} ) BETWEEN 1 AND FIELD( t.lang, {$marks} ) - 1 AND ( f.context = t.context OR " . MemoryState::defaultSql( 'f.context' ) . ' )' . MemoryState::servingSql( 'f' ) . ' )' : ''; // a language that says it goes before the ones it falls back to
 			array_push(
 				$rows,
 				...(array) $wpdb->get_col(
 					$wpdb->prepare(
 						"SELECT DISTINCT t.text
 						 FROM {$string_post} sp
-						 JOIN {$translations} t ON t.hash = sp.hash AND {$lang_sql} AND ( " . MemoryState::defaultSql( 't.context' ) . " OR t.context = CONCAT('slot:post:', sp.post_id) OR t.context LIKE CONCAT('slot:post:', sp.post_id, ':%') ){$serving}
+						 JOIN {$translations} t ON t.hash = sp.hash AND {$lang_sql} AND ( " . MemoryState::defaultSql( 't.context' ) . " OR t.context = CONCAT('slot:post:', sp.post_id) OR t.context LIKE CONCAT('slot:post:', sp.post_id, ':%') ){$serving}{$first}
 						 WHERE sp.post_id IN ({$placeholders})", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-						...array_merge( $langs, $ask )
+						...array_merge( $langs, '' !== $first ? array_merge( $langs, $langs ) : array(), $ask )
 					)
 				)
 			);
@@ -415,6 +437,9 @@ final class Primer {
 	 * (TaxonomyTranslator::term()).
 	 */
 	public function answersWithoutQuery( string $hash, string $lang ): bool {
+		if ( '' !== $lang && ServingPack::coversChain( $lang ) ) {
+			return true;
+		}
 		foreach ( self::langChain( $lang ) as $code ) {
 			$key = $code . '|' . $hash;
 			if ( array_key_exists( $key, $this->state->cache ) ) {
@@ -447,6 +472,9 @@ final class Primer {
 	 */
 	public function prime( array $hashes, string $lang, array $skeletons = array(), array $slots = array() ): void {
 		$this->syncBlog();
+		if ( '' !== $lang && ServingPack::coversChain( $lang ) ) {
+			return;
+		}
 		foreach ( $skeletons as $skeleton ) {
 			$hashes[] = (string) $this->state->oldKeyOwed( (string) $skeleton );
 		}
@@ -565,6 +593,9 @@ final class Primer {
 	 */
 	public function primeListed( array $entries, string $lang ): void {
 		$this->syncBlog();
+		if ( '' !== $lang && ServingPack::coversChain( $lang ) ) {
+			return;
+		}
 		$langs = '' === $lang ? array() : self::langChain( $lang );
 		$need  = array();
 		foreach ( $entries as $entry ) {
@@ -631,6 +662,59 @@ final class Primer {
 	/** @return list<string> $lang followed by its active fallback chain. */
 	private static function langChain( string $lang ): array {
 		return array_merge( array( $lang ), Registry::fallbacksFor( $lang ) );
+	}
+
+	/**
+	 * Served texts for $ids in $lang read directly from OPcache ServingPack, or null to use SQL.
+	 *
+	 * @param int[] $ids
+	 * @return list<string>|null
+	 */
+	private function servedTextsFromPack( array $ids, string $lang ): ?array {
+		$langs = self::langChain( $lang );
+		$packs = array();
+		foreach ( $langs as $code ) {
+			$pack = ServingPack::forLang( $code );
+			if ( null === $pack || null === $pack['p'] ) {
+				return null;
+			}
+			$packs[ $code ] = $pack;
+		}
+		$rows = array();
+		foreach ( $ids as $id ) {
+			$post_ctx = TranslationMemory::SLOT_PREFIX . 'post:' . $id;
+			$sub_pfx  = $post_ctx . ':';
+			$seen_h   = array();
+			foreach ( $packs as $pack ) {
+				foreach ( $pack['p'][ $id ] ?? array() as $h ) {
+					$seen_h[ $h ] = true;
+				}
+			}
+			foreach ( array_keys( $seen_h ) as $h ) {
+				$said = array();
+				foreach ( $packs as $pack ) {
+					if ( isset( $pack['d'][ $h ] ) ) {
+						$row = ServingPack::decode( $pack['d'][ $h ] );
+						if ( null !== $row && '' !== trim( $row['text'], ' ' ) ) {
+							$rows[] = $row['text'];
+						}
+					}
+					foreach ( $pack['s'][ $h ] ?? array() as $ctx => $entry ) {
+						if ( ! isset( $said[ $ctx ] ) && ( $ctx === $post_ctx || str_starts_with( $ctx, $sub_pfx ) ) ) {
+							$said[ $ctx ] = true;
+							$row          = ServingPack::decode( $entry );
+							if ( null !== $row && '' !== trim( $row['text'], ' ' ) ) {
+								$rows[] = $row['text'];
+							}
+						}
+					}
+					if ( isset( $pack['d'][ $h ] ) ) {
+						break; // this language says it: the ones it falls back to are not served
+					}
+				}
+			}
+		}
+		return $rows;
 	}
 
 	/** @param list<string> $langs */

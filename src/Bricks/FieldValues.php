@@ -178,7 +178,7 @@ final class FieldValues {
 			&& empty( $declared['nested_group'] );
 		$format  = self::formatterFor( $ns, $declared )
 			?? ( 'acf' === $ns && false !== stripos( $value, '</p>' ) ? DynamicFields::acfFormatter( true ) : null );
-		$served  = $this->fields->serveValue( $value, $ns, self::leafOf( $tag, $ns ), $type, $id, false, $format, ! $key && self::holdsText( $declared, $ns, $type, $id ), ! $unautop );
+		$served  = $this->fields->serveValue( $value, $ns, self::leafOf( $tag, $ns ), $type, $id, false, $format, ! $key && self::holdsText( $declared, $ns, $type, $id ), ! $unautop, isset( $field['type'] ) ? 'wysiwyg' === $field['type'] : null );
 		// Noted for the composite it lands in, as PRINTED: on a translated page the
 		// text node holds the translation, not the source. A value rendered outside
 		// `render_content` has no frame and nothing to declare; a choice's key is not declared.

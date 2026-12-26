@@ -18,6 +18,9 @@ use ZeroLingua\Store\WriteLog;
 
 final class Switchers {
 
+	/** Bricks' own element for WPML's switcher: it prints the action and nothing else, with the styles of any element. */
+	private const BRICKS_ELEMENT = 'wpml-language-switcher';
+
 	/** The Bricks metas a document keeps its trees in. */
 	public const BRICKS_METAS = array( '_bricks_page_header_2', '_bricks_page_content_2', '_bricks_page_footer_2' );
 
@@ -119,8 +122,8 @@ final class Switchers {
 	}
 
 	/**
-	 * A Bricks tree with every WPML switcher replaced: the code elements that only call the action become our
-	 * element, and the shortcodes in any string setting become ours.
+	 * A Bricks tree with every WPML switcher replaced: Bricks' element for it (which keeps its styles) and the code
+	 * elements that only call the action become our element, and the shortcodes in any string setting become ours.
 	 *
 	 * @param array<int|string,mixed>                                                  $tree
 	 * @param array{style?:string,show_flags?:bool,show_names?:bool,hide_active?:bool} $opts
@@ -131,6 +134,13 @@ final class Switchers {
 		$left     = array();
 		foreach ( $tree as $i => $node ) {
 			if ( ! is_array( $node ) ) {
+				continue;
+			}
+			if ( self::BRICKS_ELEMENT === ( $node['name'] ?? '' ) ) {
+				$node['name']     = SwitcherElement::NAME;
+				$node['settings'] = self::bricksSettings( $opts ) + (array) ( $node['settings'] ?? array() );
+				$tree[ $i ]       = $node;
+				++$replaced;
 				continue;
 			}
 			$code = is_array( $node['settings'] ?? null ) ? (string) ( $node['settings']['code'] ?? '' ) : '';
@@ -256,9 +266,9 @@ final class Switchers {
 			'menus'     => self::menusWithWpmlSwitcher(),
 		);
 
-		// BRICKS DOCUMENTS: every tree that names the action or a shortcode.
+		// BRICKS DOCUMENTS: every tree that names the element, the action or a shortcode.
 		$in   = implode( ',', array_fill( 0, count( self::BRICKS_METAS ), '%s' ) );
-		$rows = (array) $wpdb->get_results( $wpdb->prepare( "SELECT pm.post_id, pm.meta_key FROM {$wpdb->postmeta} pm JOIN {$wpdb->posts} p ON p.ID = pm.post_id WHERE pm.meta_key IN ({$in}) AND p.post_status NOT IN ('trash','inherit','auto-draft') AND ( pm.meta_value LIKE %s OR pm.meta_value LIKE %s )", ...array_merge( self::BRICKS_METAS, array( '%wpml_add_language_selector%', '%wpml_language_s%' ) ) ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery
+		$rows = (array) $wpdb->get_results( $wpdb->prepare( "SELECT pm.post_id, pm.meta_key FROM {$wpdb->postmeta} pm JOIN {$wpdb->posts} p ON p.ID = pm.post_id WHERE pm.meta_key IN ({$in}) AND p.post_status NOT IN ('trash','inherit','auto-draft') AND ( pm.meta_value LIKE %s OR pm.meta_value LIKE %s OR pm.meta_value LIKE %s )", ...array_merge( self::BRICKS_METAS, array( '%wpml_add_language_selector%', '%wpml_language_s%', '%' . $wpdb->esc_like( self::BRICKS_ELEMENT ) . '%' ) ) ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery
 		foreach ( $rows as $row ) {
 			$id   = (int) $row['post_id'];
 			$key  = (string) $row['meta_key'];
@@ -287,7 +297,7 @@ final class Switchers {
 		// BRICKS OPTIONS: global elements (a flat list of nodes) and components (each with its own).
 		foreach ( array( 'bricks_global_elements', 'bricks_components' ) as $option ) {
 			$value = get_option( $option );
-			if ( ! is_array( $value ) || ! str_contains( (string) wp_json_encode( $value ), 'wpml_' ) ) {
+			if ( ! is_array( $value ) || 1 !== preg_match( '/wpml[_-]/', (string) wp_json_encode( $value ) ) ) {
 				continue;
 			}
 			$after = $value;

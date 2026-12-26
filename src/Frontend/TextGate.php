@@ -89,6 +89,9 @@ final class TextGate {
 	/** @var list<bool> per LanguageSwitch in force: whether it needed the filters */
 	private array $covering = array();
 
+	/** Whether the four script-translation filters are already hooked in this request. */
+	private bool $scripts_hooked = false;
+
 	/** @var array<string,\Plural_Forms|false> "lang|domain" => its plural rule, false for none */
 	private array $plurals = array();
 
@@ -115,11 +118,6 @@ final class TextGate {
 			add_filter( 'pre_load_textdomain', array( $this, 'preLoad' ), PHP_INT_MAX, 4 );
 			add_filter( 'lang_dir_for_domain', array( $this, 'langDir' ), PHP_INT_MAX, 3 );
 		}
-		// The same corrections in what `wp.i18n` reads (L27053): LAST, over a JSON another plugin chose.
-		add_filter( 'load_script_translations', array( $this, 'scriptJson' ), PHP_INT_MAX, 4 );
-		add_filter( 'pre_load_script_translations', array( $this, 'scriptJson' ), PHP_INT_MAX, 4 );
-		add_filter( 'print_scripts_array', array( $this, 'scriptSet' ), PHP_INT_MAX );
-		add_filter( 'script_loader_tag', array( $this, 'scriptMark' ), PHP_INT_MAX, 2 );
 		$summary = TextIndex::summary();
 		// The domains the pin below will read, primed with the ones read() hooks (see read()).
 		$loaded = array();
@@ -131,6 +129,9 @@ final class TextGate {
 			}
 		}
 		$this->read( $summary, $loaded );
+		if ( array() !== $this->stamps ) {
+			$this->hookScripts();
+		}
 		if ( null !== $this->pack ) {
 			global $l10n;
 			foreach ( array_map( 'strval', array_keys( $this->stamps ) ) as $domain ) {
@@ -182,6 +183,18 @@ final class TextGate {
 		return self::$published;
 	}
 
+	private function hookScripts(): void {
+		if ( $this->scripts_hooked ) {
+			return;
+		}
+		$this->scripts_hooked = true;
+		// The same corrections in what `wp.i18n` reads (L27053): LAST, over a JSON another plugin chose.
+		add_filter( 'load_script_translations', array( $this, 'scriptJson' ), PHP_INT_MAX, 4 );
+		add_filter( 'pre_load_script_translations', array( $this, 'scriptJson' ), PHP_INT_MAX, 4 );
+		add_filter( 'print_scripts_array', array( $this, 'scriptSet' ), PHP_INT_MAX );
+		add_filter( 'script_loader_tag', array( $this, 'scriptMark' ), PHP_INT_MAX, 2 );
+	}
+
 	/**
 	 * The index changed in this request (Translate\TextCorrections): re-read it, hook new domains, forget what was
 	 * loaded. A domain that lost its last correction keeps its callback and finds nothing.
@@ -194,6 +207,9 @@ final class TextGate {
 		$this->gettext     = array();
 		$this->scriptFixes = array();
 		$this->read( TextIndex::summary() );
+		if ( array() !== $this->stamps ) {
+			$this->hookScripts();
+		}
 		if ( null !== $this->pack && null !== $domain && ( is_textdomain_loaded( $domain ) || ( $GLOBALS['l10n'][ $domain ] ?? null ) instanceof PacklessCorrections ) ) {
 			$this->reload( $domain );
 		}
@@ -664,6 +680,11 @@ final class TextGate {
 			return $translation;
 		}
 		return $this->corrected( $domain, $context, $single, is_numeric( $number ) ? (int) $number : 0, is_string( $plural ) ? $plural : null ) ?? $translation;
+	}
+
+	/** Whether any text of $group is corrected in some language. */
+	public function hasGroup( string $group ): bool {
+		return isset( $this->groups[ $group ] );
 	}
 
 	/**

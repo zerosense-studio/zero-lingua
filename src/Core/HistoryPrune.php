@@ -10,6 +10,7 @@ declare(strict_types=1);
 
 namespace ZeroLingua\Core;
 
+use ZeroLingua\Store\MemoryState;
 use ZeroLingua\Store\TranslationHistory;
 use ZeroLingua\Store\TranslationMemory;
 
@@ -83,7 +84,11 @@ final class HistoryPrune {
 		}
 		$hashes = $start ? false : get_transient( Persisted::PRUNE_CLAIMS );
 		if ( ! is_array( $hashes ) ) {
-			$raw  = ( $this->claims )();
+			$failed = MemoryState::failures();
+			$raw    = ( $this->claims )();
+			if ( MemoryState::failures() > $failed ) {
+				return null; // half a list of what is in use would let the other half go
+			}
 			$keys = array();
 			foreach ( is_array( $raw ) ? $raw : array() as $item ) {
 				if ( is_scalar( $item ) ) {
@@ -108,7 +113,8 @@ final class HistoryPrune {
 	private static function settled(): bool {
 		wp_cache_delete( Persisted::RECOLLECT_CURSOR, 'options' );
 		wp_cache_delete( 'notoptions', 'options' );
-		return (bool) get_option( 'zl_tombstones_loosened_v1' ) && false === get_option( Persisted::RECOLLECT_CURSOR, false ) && Lock::isFree( 'zl_recollect_' ) && Lock::isFree( 'wpml_import', DAY_IN_SECONDS );
+		$pending = false !== get_option( Persisted::RECOLLECT_CURSOR, false ) || MemoryState::readFailed();
+		return ! $pending && get_option( 'zl_tombstones_loosened_v1' ) && Lock::isFree( 'zl_recollect_' ) && Lock::isFree( 'wpml_import', DAY_IN_SECONDS );
 	}
 
 	/** A filter's answer when it is a whole number ≥ 1 ('50 ' too); anything else keeps $default. */

@@ -25,6 +25,11 @@ final class CodeStrings {
 	/** group => hash => 1: the grouped registrations already written. Never swept. */
 	private const GROUPS_OPTION = Persisted::CODE_GROUPS;
 
+	/** Batch signatures (sig => 0 grouped, or day ungrouped), bounded for autoload; ungrouped refreshes inside GRACE_DAYS. */
+	private const BATCHES_OPTION     = Persisted::CODE_BATCHES;
+	private const BATCH_CAP          = 64;
+	private const BATCH_REFRESH_DAYS = 30;
+
 	/** Cron hook for the daily retirement sweep. */
 	public const SWEEP_EVENT = Persisted::PRUNE_CODE_STRINGS;
 
@@ -55,6 +60,11 @@ final class CodeStrings {
 	/** @var array<string,array<string,string>> group => hash => skeleton, registered this request. */
 	private array $pending_groups = array();
 
+	/** @var array<string,int>|null sig => 0 (grouped) or day (ungrouped), memoized. */
+	private ?array $known_batches = null;
+	/** @var array<string,int> batch signatures learned this request. */
+	private array $pending_batches = array();
+
 	private bool $reported_cap = false;
 
 	/**
@@ -71,9 +81,14 @@ final class CodeStrings {
 		private readonly ?TextGate $gate = null
 	) {}
 
-	/** The only hook this class owns; everything else is a direct call from a template. */
+	/** The only hooks this class owns; everything else is a direct call from a template. */
 	public function register(): void {
 		add_action( self::SWEEP_EVENT, array( $this, 'onSweep' ) );
+		add_action( 'admin_init', array( self::class, 'arm' ) );
+	}
+
+	/** On admin_init, not at plugins_loaded: scheduling asks WooCommerce for its cron intervals, whose names are translated. */
+	public static function arm(): void {
 		if ( ! wp_next_scheduled( self::SWEEP_EVENT ) ) {
 			// A day out: never inside the activation request, and a new site has nothing to sweep.
 			wp_schedule_event( time() + DAY_IN_SECONDS, 'daily', self::SWEEP_EVENT );
@@ -99,57 +114,119 @@ final class CodeStrings {
 			// Not language — the same judgement every other collector applies.
 			return $text;
 		}
-
+		// Registration BEFORE the default-language bail: the string must reach the panel
+		// while the site renders in its source language.
+		$this->record( $unit, $group );
 		if ( '' !== $group ) {
-			$this->queueGroup( $group, (string) $unit['hash'], (string) $unit['skeleton'] );
 			return null === $this->gate ? $text : ( $this->gate->group( $group, $unit, $text ) ?? $text );
 		}
-
-			// Registration BEFORE the default-language bail: the string must reach the panel
-			// while the site renders in its source language.
-		$this->queue( (string) $unit['hash'], (string) $unit['skeleton'] );
-		$this->sight( (string) $unit['hash'] );
-		$said = $this->context->translating() ? ( $this->resolver->translateText( $text, $this->context->code() ) ?? $text ) : $text;
+		$said = $this->context->translating() ? ( $this->resolver->translateText( $text, $this->context->code(), false, false, '' ) ?? $text ) : $text;
 		PrintedPage::said( (string) $unit['hash'], $said ); // an editor's page looks for it in its scripts too
 		return $said;
 	}
 
-	/** Write what this request learned: new strings and stale last-seen days. Bound to `shutdown` on demand only. */
-	public function flush(): void {
-		if ( empty( $this->pending ) && empty( $this->touched ) && empty( $this->pending_groups ) ) {
+	/** Register one string without translating it (skips TextGate, Resolver and PrintedPage). */
+	public function registerText( string $text, string $group = '' ): void {
+		$trimmed = trim( $text );
+		if ( '' === $trimmed ) {
 			return;
 		}
-		$pending              = $this->pending;
-		$touched              = $this->touched;
-		$groups               = $this->pending_groups;
-		$this->pending        = array();
-		$this->touched        = array();
-		$this->pending_groups = array();
+		if ( false === strpbrk( $trimmed, '{[<' ) ) {
+			$fast = md5( $trimmed );
+			if ( '' !== $group && ( isset( $this->knownGroups()[ $group ][ $fast ] ) || isset( $this->pending_groups[ $group ][ $fast ] ) ) ) {
+				return;
+			}
+			if ( '' === $group && ( isset( $this->knownHashes()[ $fast ] ) || isset( $this->pending[ $fast ] ) ) ) {
+				$this->sight( $fast );
+				return;
+			}
+		}
+		$unit = $this->extractor->unit( $text );
+		if ( null !== $unit ) {
+			$this->record( $unit, $group );
+		}
+	}
+
+	/** @param array{skeleton:string,placeholders:array<int,string>,hash:string} $unit */
+	private function record( array $unit, string $group ): void {
+		if ( '' !== $group ) {
+			$this->queueGroup( $group, (string) $unit['hash'], (string) $unit['skeleton'] );
+			return;
+		}
+		$this->queue( (string) $unit['hash'], (string) $unit['skeleton'] );
+		$this->sight( (string) $unit['hash'] );
+	}
+
+	/**
+	 * Register static strings in one batch without translating them; warm requests skip in O(1).
+	 *
+	 * @param array<int|string,mixed> $texts
+	 */
+	public function registerTexts( array $texts, string $group = '' ): void {
+		$list = array_values( array_filter( $texts, static fn( $t ): bool => is_string( $t ) && '' !== $t ) );
+		if ( array() === $list ) {
+			return;
+		}
+		$sig   = md5( strlen( $group ) . ':' . $group . "\0" . implode( "\0", $list ) );
+		$known = $this->knownBatches();
+		if ( isset( $this->pending_batches[ $sig ] ) || ( isset( $known[ $sig ] ) && ( '' !== $group || ( self::today() - $known[ $sig ] ) < self::BATCH_REFRESH_DAYS ) ) ) {
+			return;
+		}
+		foreach ( $list as $text ) {
+			$this->registerText( $text, $group );
+		}
+		if ( isset( $known[ $sig ] ) || count( $known ) + count( $this->pending_batches ) < self::BATCH_CAP ) {
+			$this->pending_batches[ $sig ] = '' === $group ? self::today() : 0;
+			$this->armFlush();
+		}
+	}
+
+	/** Write what this request learned: new strings and stale last-seen days. Bound to `shutdown` on demand only. */
+	public function flush(): void {
+		if ( empty( $this->pending ) && empty( $this->touched ) && empty( $this->pending_groups ) && empty( $this->pending_batches ) ) {
+			return;
+		}
+		$pending               = $this->pending;
+		$touched               = $this->touched;
+		$groups                = $this->pending_groups;
+		$batches               = $this->pending_batches;
+		$this->pending         = array();
+		$this->touched         = array();
+		$this->pending_groups  = array();
+		$this->pending_batches = array();
 			// Disarmed, not spent: a late `shutdown` callback that renders arms its own flush.
 		$this->armed_flush = false;
 
 		if ( array() !== $groups ) {
 			$this->flushGroups( $groups );
 		}
-		if ( empty( $pending ) && empty( $touched ) ) {
-			return;
-		}
+		if ( ! empty( $pending ) || ! empty( $touched ) ) {
+			foreach ( $pending as $hash => $skeleton ) {
+					// SITE-GLOBAL provenance, a security decision: a template string belongs to no
+					// post, so no post's publish capability can vouch for it — approving it takes the
+					// editor tier (L26343). The flag is a one-way latch.
+				$this->tm->sources()->upsertSource( $hash, $skeleton, true, Producer::CODE );
+			}
 
-		foreach ( $pending as $hash => $skeleton ) {
-				// SITE-GLOBAL provenance, a security decision: a template string belongs to no
-				// post, so no post's publish capability can vouch for it — approving it takes the
-				// editor tier (L26343). The flag is a one-way latch.
-			$this->tm->sources()->upsertSource( $hash, $skeleton, true, Producer::CODE );
+				// Re-read: another request may have registered strings since this one started.
+			$merged = $this->stored();
+			$today  = self::today();
+			foreach ( array_merge( array_keys( $pending ), array_keys( $touched ) ) as $hash ) {
+				$merged[ $hash ] = $today;
+			}
+			$this->known = $merged;
+			update_option( self::OPTION, $merged, false );
 		}
-
-			// Re-read: another request may have registered strings since this one started.
-		$merged = $this->stored();
-		$today  = self::today();
-		foreach ( array_merge( array_keys( $pending ), array_keys( $touched ) ) as $hash ) {
-			$merged[ $hash ] = $today;
+		if ( array() !== $batches ) {
+			$merged_batches = $this->knownBatches( true );
+			foreach ( $batches as $sig => $day ) {
+				if ( isset( $merged_batches[ $sig ] ) || count( $merged_batches ) < self::BATCH_CAP ) {
+					$merged_batches[ $sig ] = $day;
+				}
+			}
+			$this->known_batches = $merged_batches;
+			update_option( self::BATCHES_OPTION, $merged_batches, true );
 		}
-		$this->known = $merged;
-		update_option( self::OPTION, $merged, false );
 	}
 
 	/**
@@ -227,14 +304,12 @@ final class CodeStrings {
 
 	/** queue()'s twin for a grouped registration: once per (group, hash), bounded by the same ceiling, flushed by the same shutdown write. */
 	private function queueGroup( string $group, string $hash, string $skeleton ): void {
-		if ( null === $this->known_groups ) {
-			$this->known_groups = $this->storedGroups();
-		}
-		if ( isset( $this->known_groups[ $group ][ $hash ] ) || isset( $this->pending_groups[ $group ][ $hash ] ) ) {
+		$known_groups = $this->knownGroups();
+		if ( isset( $known_groups[ $group ][ $hash ] ) || isset( $this->pending_groups[ $group ][ $hash ] ) ) {
 			return;
 		}
 		$count = 0;
-		foreach ( array( $this->known_groups, $this->pending_groups ) as $registry ) {
+		foreach ( array( $known_groups, $this->pending_groups ) as $registry ) {
 			foreach ( $registry as $hashes ) {
 				$count += count( $hashes );
 			}
@@ -245,6 +320,23 @@ final class CodeStrings {
 		}
 		$this->armFlush();
 		$this->pending_groups[ $group ][ $hash ] = $skeleton;
+	}
+
+	/** @return array<string,array<string,int>> group => hash => 1 */
+	private function knownGroups(): array {
+		return $this->known_groups ??= $this->storedGroups();
+	}
+
+	/** @return array<string,int> sig => 0 (grouped) or last-seen day (ungrouped) */
+	private function knownBatches( bool $fresh = false ): array {
+		if ( ! $fresh && null !== $this->known_batches ) {
+			return $this->known_batches;
+		}
+		if ( function_exists( 'wp_load_alloptions' ) && ! array_key_exists( self::BATCHES_OPTION, wp_load_alloptions() ) ) {
+			return $this->known_batches = array();
+		}
+		$stored = get_option( self::BATCHES_OPTION );
+		return $this->known_batches = is_array( $stored ) ? array_map( 'intval', $stored ) : array();
 	}
 
 	/** @return array<string,array<string,int>> group => hash => 1 */

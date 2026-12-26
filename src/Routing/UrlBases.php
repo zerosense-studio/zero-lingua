@@ -52,6 +52,9 @@ final class UrlBases {
 	/** @var array<string,string>|null the default language's applied cells, see activeDefaults(). */
 	private ?array $active = null;
 
+	/** @var array<string,array<string,string>> per-lang cellsOf() and pre-sorted walk/reversed maps. */
+	private array $walk_memo = array();
+
 	private ?\Closure $reader;
 
 	/**
@@ -454,8 +457,9 @@ final class UrlBases {
 	private function store( array $cells ): void {
 		$cells = self::cleanCells( $cells );
 		update_option( self::OPTION, $cells );
-		$this->cells  = $cells;
-		$this->active = null;
+		$this->cells     = $cells;
+		$this->active    = null;
+		$this->walk_memo = array();
 	}
 
 	/**
@@ -465,13 +469,9 @@ final class UrlBases {
 	 */
 	public function migrateV1(): void {
 		$raw = get_option( self::OPTION );
-		if ( ! is_array( $raw ) || self::isV2( $raw ) ) {
-			return;
+		if ( is_array( $raw ) && ! self::isV2( $raw ) ) {
+			$this->store( self::expandV1( $raw, $this->kinds(), $this->defaultCode() ) );
 		}
-		$cells = self::cleanCells( self::expandV1( $raw, $this->kinds(), $this->defaultCode() ) );
-		update_option( self::OPTION, $cells );
-		$this->cells  = $cells;
-		$this->active = null;
 	}
 
 	/**
@@ -690,7 +690,7 @@ final class UrlBases {
 	 * @param string[] $kinds the kinds the path's bases belong to, when known
 	 */
 	public function localizePath( string $lang, string $path, array $kinds = array() ): string {
-		return $this->swapLeading( $this->asRegistered( $path, $kinds ), $this->walkMap( $lang, $kinds ) );
+		return $this->isWalkNoop( $path ) ? $path : $this->swapLeading( $this->asRegistered( $path, $kinds ), $this->walkMap( $lang, $kinds ) );
 	}
 
 	/**
@@ -700,36 +700,33 @@ final class UrlBases {
 	 * @param string[] $kinds the kinds the path's bases belong to, when known
 	 */
 	public function localizeBase( string $lang, string $path, array $kinds = array() ): string {
-		return $this->swapEveryLeading( $this->asRegistered( $path, $kinds ), $this->walkMap( $lang, $kinds ) );
+		return $this->isWalkNoop( $path ) ? $path : $this->swapEveryLeading( $this->asRegistered( $path, $kinds ), $this->walkMap( $lang, $kinds ) );
 	}
 
 	/** The reverse of localizeBase(), for a request arriving at an archive path. */
 	public function sourceBase( string $lang, string $path ): string {
-		return $this->asServed( $this->swapEveryLeading( $path, $this->reversed( $lang ) ) );
+		return $this->isWalkNoop( $path ) ? $path : $this->asServed( $this->swapEveryLeading( $path, $this->reversed( $lang ) ) );
+	}
+
+	private function isWalkNoop( string $path ): bool {
+		return '' === $path || ( array() === $this->byKind() && array() === self::$originals && null === $this->reader );
 	}
 
 	/**
 	 * The forward map one walk uses, in REGISTERED space (asRegistered()), so a default-language move never
-	 * changes other languages.
+	 * changes other languages. Pre-sorted longest-first and memoized per registration key.
 	 *
 	 * @param string[] $kinds
 	 * @return array<string,string>
 	 */
 	private function walkMap( string $lang, array $kinds ): array {
-		$own      = $this->cellsOf( $lang );
-		$segments = array();
-		foreach ( $own as $kind => $base ) {
-			if ( 'segment' === self::groupOf( $kind ) ) {
-				$segments[ self::nameOf( $kind ) ] = $base;
-			}
-		}
 		$table = $this->kinds();
-		$map   = $segments;
-		foreach ( $table as $kind => $row ) {
-			if ( 'endpoint' !== $row['group'] && '' !== $row['original'] && isset( $own[ $kind ] ) ) {
-				$map[ $row['original'] ] = $own[ $kind ];
-			}
+		$mkey  = null === $this->reader ? 'w|' . $this->table_key . '|' . $lang . '|' . implode( ',', $kinds ) : '';
+		if ( '' !== $mkey && isset( $this->walk_memo[ $mkey ] ) ) {
+			return $this->walk_memo[ $mkey ];
 		}
+		$own              = $this->cellsOf( $lang );
+		list( $seg, $map ) = self::langMaps( $own, $table, false );
 		foreach ( $kinds as $kind ) {
 			$row = $table[ (string) $kind ] ?? null;
 			if ( null === $row || 'endpoint' === $row['group'] || '' === $row['original'] ) {
@@ -737,31 +734,57 @@ final class UrlBases {
 			}
 			if ( isset( $own[ (string) $kind ] ) ) {
 				$map[ $row['original'] ] = $own[ (string) $kind ];
-			} elseif ( isset( $segments[ $row['original'] ] ) ) {
-				$map[ $row['original'] ] = $segments[ $row['original'] ];
+			} elseif ( isset( $seg[ $row['original'] ] ) ) {
+				$map[ $row['original'] ] = $seg[ $row['original'] ];
 			} else {
 				unset( $map[ $row['original'] ] );
 			}
 		}
-		return $map;
+		$map = self::sortLongest( $map );
+		return '' !== $mkey ? ( $this->walk_memo[ $mkey ] = $map ) : $map;
 	}
 
-	/** @return array<string,string> translated base => base as registered */
+	/** @return array<string,string> translated base => base as registered, pre-sorted longest-first */
 	private function reversed( string $lang ): array {
-		$own = $this->cellsOf( $lang );
-		$out = array();
+		$table = $this->kinds();
+		$mkey  = null === $this->reader ? 'r|' . $this->table_key . '|' . $lang : '';
+		if ( '' !== $mkey && isset( $this->walk_memo[ $mkey ] ) ) {
+			return $this->walk_memo[ $mkey ];
+		}
+		$out = self::sortLongest( self::langMaps( $this->cellsOf( $lang ), $table, true )[1] );
+		return '' !== $mkey ? ( $this->walk_memo[ $mkey ] = $out ) : $out;
+	}
+
+	/**
+	 * @param array<string,string>                                        $own
+	 * @param array<string,array{group:string,base:string,original:string}> $table
+	 * @return array{0:array<string,string>,1:array<string,string>} [segments, base map]
+	 */
+	private static function langMaps( array $own, array $table, bool $reverse ): array {
+		$seg = array();
 		foreach ( $own as $kind => $base ) {
 			if ( 'segment' === self::groupOf( $kind ) ) {
-				$out[ $base ] = self::nameOf( $kind );
+				$seg[ $reverse ? $base : self::nameOf( $kind ) ] = $reverse ? self::nameOf( $kind ) : $base;
 			}
 		}
-		foreach ( $this->kinds() as $kind => $row ) {
-			$cell = $own[ $kind ] ?? null;
-			if ( 'endpoint' !== $row['group'] && '' !== $row['original'] && null !== $cell ) {
-				$out[ $cell ] = $row['original'];
+		$map = $seg;
+		foreach ( $table as $kind => $row ) {
+			if ( 'endpoint' !== $row['group'] && '' !== $row['original'] && isset( $own[ $kind ] ) ) {
+				$map[ $reverse ? $own[ $kind ] : $row['original'] ] = $reverse ? $row['original'] : $own[ $kind ];
 			}
 		}
-		return $out;
+		return array( $seg, $map );
+	}
+
+	/**
+	 * @param array<string,string> $map
+	 * @return array<string,string>
+	 */
+	private static function sortLongest( array $map ): array {
+		if ( count( $map ) > 1 ) {
+			uksort( $map, static fn( $a, $b ): int => strlen( (string) $b ) <=> strlen( (string) $a ) );
+		}
+		return $map;
 	}
 
 	/**
@@ -771,6 +794,9 @@ final class UrlBases {
 	 * @param string[] $kinds
 	 */
 	private function asRegistered( string $path, array $kinds ): string {
+		if ( array() === self::$originals && null === $this->reader ) {
+			return $path;
+		}
 		$table = $this->kinds();
 		$moves = array();
 		foreach ( array() === $kinds ? array_keys( $table ) : $kinds as $kind ) {
@@ -791,6 +817,9 @@ final class UrlBases {
 	 * the base WordPress serves now.
 	 */
 	private function asServed( string $path ): string {
+		if ( array() === self::$originals && null === $this->reader ) {
+			return $path;
+		}
 		$claims = array();
 		foreach ( array( 'archive', 'tax', 'author', 'search', 'post' ) as $group ) {
 			foreach ( $this->kinds() as $row ) {
@@ -837,6 +866,10 @@ final class UrlBases {
 	 * @return array<string,string>
 	 */
 	private function cellsOf( string $lang ): array {
+		$ckey = 'c|' . $lang;
+		if ( null !== $this->cells && isset( $this->walk_memo[ $ckey ] ) ) {
+			return $this->walk_memo[ $ckey ];
+		}
 		$default = $lang === $this->defaultCode();
 		$out     = array();
 		foreach ( $this->byKind() as $kind => $langs ) {
@@ -844,7 +877,7 @@ final class UrlBases {
 				$out[ $kind ] = $langs[ $lang ];
 			}
 		}
-		return $out;
+		return null !== $this->cells ? ( $this->walk_memo[ $ckey ] = $out ) : $out;
 	}
 
 	// --- endpoints -----------------------------------------------------------------
@@ -908,22 +941,25 @@ final class UrlBases {
 
 	// --- the walk machinery ----------------------------------------------------------
 
-	/** @param array<string,string> $map from-base => to-base */
+	/** @param array<string,string> $map from-base => to-base (pre-sorted longest-first) */
 	private function swapLeading( string $path, array $map ): string {
-		$hit = self::matchLeading( $path, $map );
+		$hit = self::matchLeading( $path, $map, true );
 		return null === $hit ? $path : $hit[1] . substr( $path, strlen( $hit[0] ) );
 	}
 
-	/** @param array<string,string> $map from-base => to-base */
+	/** @param array<string,string> $map from-base => to-base (pre-sorted longest-first) */
 	private function swapEveryLeading( string $path, array $map ): string {
+		if ( array() === $map ) {
+			return $path;
+		}
 		$swapped = array();
 		while ( '' !== $path ) {
-			$hit = self::matchLeading( $path, $map );
+			$hit = self::matchLeading( $path, $map, true );
 			if ( null === $hit ) {
 				break;
 			}
 			$swapped[] = $hit[1];
-			$path       = ltrim( substr( $path, strlen( $hit[0] ) ), '/' );
+			$path      = ltrim( substr( $path, strlen( $hit[0] ) ), '/' );
 		}
 		if ( '' !== $path ) {
 			$swapped[] = $path;
@@ -937,15 +973,15 @@ final class UrlBases {
 	 * The longest map entry that is a leading WHOLE-SEGMENT prefix of $path — longest first, so a nested base
 	 * (genre/subgenre) wins over its own parent, and `categorywide` is never read as `category`.
 	 *
-	 * @param  array<string,string> $map from-base => to-base
+	 * @param  array<string,string> $map    from-base => to-base
+	 * @param  bool                 $sorted true when $map is already ordered longest-key-first
 	 * @return array{0:string,1:string}|null matched from-base, its replacement
 	 */
-	private static function matchLeading( string $path, array $map ): ?array {
+	private static function matchLeading( string $path, array $map, bool $sorted = false ): ?array {
 		if ( empty( $map ) || '' === $path ) {
 			return null;
 		}
-		uksort( $map, static fn( $a, $b ): int => strlen( (string) $b ) <=> strlen( (string) $a ) );
-		foreach ( $map as $from => $to ) {
+		foreach ( $sorted ? $map : self::sortLongest( $map ) as $from => $to ) {
 			// A base that spells an integer (`2024`) is an INT key; cast so `===` works.
 			$from = (string) $from;
 			if ( $path === $from || str_starts_with( $path, $from . '/' ) ) {
@@ -967,15 +1003,10 @@ final class UrlBases {
 			// '' is an answer: a base-less `%category%` («strip category base» in Slim SEO, Yoast, Rank Math).
 			return self::staticPrefix( $struct );
 		}
-		if ( 'category' === $taxonomy ) {
-			$raw_base = get_option( 'category_base' );
+		if ( 'category' === $taxonomy || 'post_tag' === $taxonomy ) {
+			$raw_base = get_option( 'category' === $taxonomy ? 'category_base' : 'tag_base' );
 			$base     = trim( is_scalar( $raw_base ) ? (string) $raw_base : '', '/' );
-			return '' !== $base ? $base : 'category';
-		}
-		if ( 'post_tag' === $taxonomy ) {
-			$raw_base = get_option( 'tag_base' );
-			$base     = trim( is_scalar( $raw_base ) ? (string) $raw_base : '', '/' );
-			return '' !== $base ? $base : 'tag';
+			return '' !== $base ? $base : ( 'category' === $taxonomy ? 'category' : 'tag' );
 		}
 		$tax  = get_taxonomy( $taxonomy );
 		$slug = ( $tax && is_array( $tax->rewrite ) ) ? trim( (string) ( $tax->rewrite['slug'] ?? '' ), '/' ) : '';

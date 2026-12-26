@@ -40,14 +40,17 @@ final class OrderLanguage {
 
 	public function register(): void {
 		add_action( 'woocommerce_before_order_object_save', array( $this, 'stampAtBirth' ), 10, 1 );
-		add_action( 'woocommerce_admin_order_data_after_order_details', array( $this, 'renderField' ), 10, 1 );
-		add_action( 'woocommerce_process_shop_order_meta', array( $this, 'saveField' ), 60, 1 );
-		foreach ( array( 'woocommerce_page_wc-orders', 'edit-shop_order' ) as $screen ) {
-			add_filter( 'bulk_actions-' . $screen, array( $this, 'bulkActions' ) );
-			add_filter( 'handle_bulk_actions-' . $screen, array( $this, 'handleBulk' ), 10, 3 );
+		if ( is_admin() ) {
+			add_action( 'woocommerce_admin_order_data_after_order_details', array( $this, 'renderField' ), 10, 1 );
+			add_action( 'woocommerce_process_shop_order_meta', array( $this, 'saveField' ), 60, 1 );
+			foreach ( array( 'woocommerce_page_wc-orders', 'edit-shop_order' ) as $screen ) {
+				add_filter( 'bulk_actions-' . $screen, array( $this, 'bulkActions' ) );
+				add_filter( 'handle_bulk_actions-' . $screen, array( $this, 'handleBulk' ), 10, 3 );
+			}
+			add_action( 'admin_notices', array( $this, 'bulkNotice' ) );
+		} else {
+			add_action( 'wp_enqueue_scripts', array( $this, 'enqueueHeader' ), 20 );
 		}
-		add_action( 'admin_notices', array( $this, 'bulkNotice' ) );
-		add_action( 'wp_enqueue_scripts', array( $this, 'enqueueHeader' ), 20 );
 		add_filter( 'rest_allowed_cors_headers', array( $this, 'allowCorsHeaders' ) );
 		add_filter( 'allowed_http_origins', array( $this, 'allowHttpOrigins' ) );
 	}

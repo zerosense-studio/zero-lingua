@@ -21,10 +21,10 @@ final class AiModelList {
 	 *
 	 * @return array<string,string> model id => label; empty on failure (lastCause() says why)
 	 */
-	public function listModels(): array {
+	public function listModels( ?string $provider = null ): array {
 		$this->exchange->begin( false );
 
-		$provider = $this->settings->provider();
+		$provider = ( null !== $provider && '' !== $provider ) ? $provider : $this->settings->provider();
 		// DeepL has no model list (`/v2/models` answers like a missing path) and `/translate` takes no
 		// model, so this returns nothing to say, not an error.
 		if ( 'deepl' === $provider ) {
@@ -33,7 +33,7 @@ final class AiModelList {
 		if ( 'wp' === $provider ) {
 			return function_exists( 'wp_supports_ai' ) ? \ZeroLingua\WpAi\WpAiBridge::models() : array();
 		}
-		if ( ! $this->settings->hasKey() ) {
+		if ( ! $this->settings->hasKey( $provider ) ) {
 			$this->exchange->failNull( __( 'No API key configured.', 'zero-lingua' ), 'no_key' );
 			return array();
 		}
@@ -59,7 +59,7 @@ final class AiModelList {
 					// cross-host 3xx, which would leak the API key.
 					'redirection' => 0,
 					'headers'     => array(
-						'x-api-key'         => $this->settings->apiKey(),
+						'x-api-key'         => $this->settings->apiKey( 'claude' ),
 						'anthropic-version' => '2023-06-01',
 					),
 				)
@@ -88,7 +88,7 @@ final class AiModelList {
 		$base    = $this->settings->baseUrl();
 		$url     = ( '' !== $base ? $base : 'https://api.openai.com/v1' ) . '/models';
 		$headers = array();
-		$key     = $this->settings->apiKey();
+		$key     = $this->settings->apiKey( 'openai' );
 		// keyAllowed() is the SAME gate callOpenAi() uses: a key never travels to a
 		// plaintext endpoint that is not local. A model list is not worth a key.
 		if ( '' !== $key && $this->exchange->keyAllowed( $base ) ) {
@@ -123,7 +123,7 @@ final class AiModelList {
 					'redirection' => 0,
 					// The header, not `?key=`: both authenticate, and a key in a query
 					// string is a key in every access log between here and Google.
-					'headers'     => array( 'x-goog-api-key' => $this->settings->apiKey() ),
+					'headers'     => array( 'x-goog-api-key' => $this->settings->apiKey( 'gemini' ) ),
 				)
 			)
 		);
@@ -147,7 +147,7 @@ final class AiModelList {
 			// into that same path, so the prefix comes off here.
 			$id = (string) ( $model['name'] ?? '' );
 			$id = str_starts_with( $id, 'models/' ) ? substr( $id, 7 ) : $id;
-			if ( '' === $id ) {
+			if ( '' === $id || self::nonChat( $id ) ) {
 				continue;
 			}
 			$label      = trim( (string) ( $model['displayName'] ?? '' ) );
@@ -174,7 +174,7 @@ final class AiModelList {
 	 * embeddings, speech and image models with chat ones (LM Studio lists text-embedding-*).
 	 */
 	private static function nonChat( string $id ): bool {
-		foreach ( array( 'embed', 'whisper', 'tts-', '-tts', 'dall-e', 'moderation', 'rerank', 'stable-diffusion', 'clip-', 'sora' ) as $marker ) {
+		foreach ( array( 'embed', 'whisper', 'tts-', '-tts', 'dall-e', 'moderation', 'rerank', 'stable-diffusion', 'clip-', 'sora', 'realtime', 'transcribe', '-audio', '-live', '-image', 'imagen', 'veo', 'aqa' ) as $marker ) {
 			if ( false !== strpos( strtolower( $id ), $marker ) ) {
 				return true;
 			}

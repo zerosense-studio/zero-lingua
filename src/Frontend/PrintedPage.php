@@ -11,12 +11,30 @@ declare(strict_types=1);
 
 namespace ZeroLingua\Frontend;
 
+use ZeroLingua\Blocks\EtchPropUses;
+use ZeroLingua\Lang\Registry;
+use ZeroLingua\Seam\Segmenter;
+use ZeroLingua\Selector\Refusal;
+use ZeroLingua\Seo\OriginalOnly;
 use ZeroLingua\Store\TranslationMemory;
 use ZeroLingua\Security\Authz;
 use ZeroLingua\Translate\Extractor;
 use ZeroLingua\Translate\Hasher;
+use ZeroLingua\Translate\Resolver;
 
 final class PrintedPage {
+
+	/** Where a tag was, in line(): a private-use character no text holds. */
+	private const EDGE = "\u{E000}";
+
+	/** …and where it was no inline one: what fills a `⟦n⟧` does not go on past it. */
+	private const BLOCK = "\u{E001}";
+
+	/** A letter of a script that tells its words apart with spaces (Korean attaches particles to them). */
+	private const LETTER = '(?:[^\P{L}\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}]|[\p{N}\p{M}])';
+
+	/** An element marked «do not translate», whole: those of its name inside it have their own closers. On <body> it only stops the browser's translator. */
+	private const KEPT = '#<(?!body\b)([\w-]+)(?=\s)[^>]*?\s(?:translate\s*=\s*["\']?no(?=["\'\s>/])|class\s*=\s*["\']?[^"\'>]*(?<![\w-])(?:zl-)?notranslate(?![\w-]))[^>]*>(?<in>(?:[^<]++|<(?!/?\1(?![\w-]))|<\1(?![\w-])[^>]*>(?&in)</\1>)*+)</\1>#is';
 
 	private static bool $on = false;
 
@@ -35,12 +53,16 @@ final class PrintedPage {
 	/** @var array<string,string> hash => source of those printed inside a <script>, for the bar's «hidden» (L27029). */
 	private array $scripted = array();
 
+	/** @var array<string,string> hash => source of the site-wide ones printed translated: the bar finds them by it (L28505). */
+	private array $site = array();
+
 	/** @var list<string> short samples of visible text written by inline author scripts (editor-only hint). */
 	private array $script_hints = array();
 
 	public function __construct(
 		private readonly TranslationMemory $tm,
-		private readonly Extractor $extractor
+		private readonly Extractor $extractor,
+		private readonly ?Resolver $resolver = null
 	) {}
 
 	public function register(): void {
@@ -86,6 +108,11 @@ final class PrintedPage {
 		return $this->scripted;
 	}
 
+	/** @return array<string,string> hash => source: the site-wide texts printed() found. */
+	public function site(): array {
+		return $this->site;
+	}
+
 	public static function onFinish( callable $finisher ): void {
 		self::$finisher = $finisher;
 	}
@@ -95,7 +122,12 @@ final class PrintedPage {
 		if ( ! ( $phase & PHP_OUTPUT_HANDLER_FINAL ) || null === self::$finisher ) {
 			return $chunk;
 		}
-		$add = (string) call_user_func( self::$finisher, self::$kept );
+		try {
+			$add = (string) call_user_func( self::$finisher, self::$kept );
+		} catch ( \Throwable $e ) { // inside ob_end it would be a blank page (as Seam\HtmlSeam::filter())
+			error_log( sprintf( '[ZeroLingua] The bar\'s count of the page failed on this render: %s at %s:%d', $e->getMessage(), $e->getFile(), $e->getLine() ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- a count that stood down is a defect somebody has to see.
+			return $chunk;
+		}
 		$at  = strripos( $chunk, '</body>' );
 		return false === $at ? $chunk . $add : substr( $chunk, 0, $at ) . $add . substr( $chunk, $at );
 	}
@@ -113,10 +145,30 @@ final class PrintedPage {
 	public function printed( string $html, array $origins, array $always, string $lang ): array {
 		$page = $html;
 		// The bar's walker's rules: no toolbar, no code, nothing marked «do not translate» (a language switcher).
-		$html = (string) preg_replace( array( '#<!--zl-bar-->.*?<!--/zl-bar-->#s', '#<(script|style|template)\b[^>]*>.*?</\1>#is', '#<(\w+)\b[^>]*(?:\btranslate\s*=\s*["\']no["\']|\bclass\s*=\s*["\'][^"\']*\b(?:zl-)?notranslate\b)[^>]*>.*?</\1>#is' ), ' ', substr( $html, (int) stripos( $html, '<body' ) ) );
+		$html = (string) preg_replace( array( '#<!--zl-bar-->.*?<!--/zl-bar-->#s', '#<(script|style|template)\b[^>]*>.*?</\1>#is' ), ' ', substr( $html, (int) stripos( $html, '<body' ) ) );
+		$html = preg_replace( self::KEPT, ' <br> ', $html ) ?? $html;
 		$norm = static fn( string $s ): string => trim( (string) preg_replace( '/\s+/u', ' ', html_entity_decode( $s, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) );
-		preg_match_all( '#\s(?:alt|title|aria-label|placeholder|value|content|href|data-[a-z0-9_-]+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\')#i', $html, $m );
-		$attrs  = ' ' . $norm( implode( ' ', array_merge( $m[1], $m[2] ) ) ) . ' ';
+		// The value a field shows is read as its placeholder is.
+		$labels = (string) preg_replace( '#(<input\b(?![^>]*\stype\s*=\s*["\']?(?!(?:' . implode( '|', array_filter( EtchPropUses::READ_VALUE_TYPES ) ) . ')\b)\w)[^>]*?\s)value(?=\s*=)#i', '$1placeholder', $html );
+		preg_match_all( '#\s(alt|title|aria-label|placeholder|value|content|href|data-[a-z0-9_-]+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\')#i', $labels, $m );
+		$words = self::line( (string) preg_replace( array( '#</?(?:br|img|' . Refusal::INLINE . ')\b[^>]*>#i', '#<[^>]+>#' ), array( self::EDGE, self::BLOCK ), $html ) );
+		$read  = array();
+		$codes = array(); // what no reader reads: a lone lowercase word there is a setting («off»), and so is a colour («ECECEC»)
+		foreach ( $m[1] as $i => $name ) {
+			$value = $m[2][ $i ] . $m[3][ $i ];
+			if ( in_array( strtolower( $name ), Segmenter::ATTRS, true ) ) {
+				$read[] = $value;
+			} else {
+				$data = json_decode( html_entity_decode( $value, ENT_QUOTES | ENT_HTML5, 'UTF-8' ), true );
+				$data = is_array( $data ) ? $data : array( $value );
+				array_walk_recursive( $data, static function ( $said ) use ( &$codes ): void {
+					if ( is_string( $said ) && 1 !== preg_match( '/^\s*(?:[a-z0-9_-]*|#?(?:[0-9a-f]{6}|[0-9A-F]{6}))\s*$/', $said ) ) {
+						$codes[] = $said;
+					}
+				} );
+			}
+		}
+		$attrs = self::line( implode( self::EDGE . '¦' . self::EDGE, array_merge( $read, $codes ) ) );
 		preg_match_all( '#\s(?:src|data-src|poster)\s*=\s*(?:"([^"]*)"|\'([^\']*)\')|background-image\s*:\s*url\(\s*["\']?([^"\')]+)["\']?\s*\)#i', $html, $mm );
 		$m_urls = array();
 		foreach ( array_filter( array_merge( $mm[1], $mm[2], $mm[3] ) ) as $mu ) {
@@ -125,68 +177,160 @@ final class PrintedPage {
 			$m_urls[] = (string) preg_replace( '/-\d+x\d+(?=\.[a-z0-9]+$)/i', '', $clean );
 		}
 		$media_hay = ' ' . implode( ' ', array_unique( $m_urls ) ) . ' ';
-		$chunks = array_unique( array_filter( array_map( $norm, preg_split( '#<[^>]+>#', $html ) ?: array() ) ) );
-		// Glued across inline tags (a link inside a sentence): the sentence is one text.
-		$glued = ' ' . $norm( (string) preg_replace( '#<[^>]+>#', '', $html ) ) . ' ';
+		// The bar's walker again: what is said in a <noscript> or a <textarea> is no text node of its.
+		$chunks = array_unique( array_filter( array_map( $norm, preg_split( '#<[^>]+>#', (string) preg_replace( '#<(noscript|textarea)\b[^>]*>.*?</\1>#is', ' <br> ', $html ) ) ?: array() ) ) );
 		$hash  = fn( string $t ): string => (string) ( $this->extractor->unit( $t )['hash'] ?? '' );
 		$titles = array_map(
 			static function ( int $id ): string {
 				$raw = get_post_field( 'post_title', $id );
 				return is_scalar( $raw ) ? (string) $raw : '';
 			},
-			get_posts( array( 'post_type' => array_values( get_post_types( array( 'public' => true ) ) ), 'post_status' => 'publish', 'numberposts' => 300, 'fields' => 'ids', 'suppress_filters' => true ) )
+			get_posts( array( 'post_type' => OriginalOnly::owedTitleTypes(), 'post_status' => 'publish', 'numberposts' => 300, 'fields' => 'ids', 'suppress_filters' => true ) )
 		);
+		// What was served in a place of its own is what is printed there, before another page's title translated alike.
+		$origins += array_fill_keys( array_keys( self::$slotted ), 'slot' );
 		$origins += array_fill_keys( array_filter( array_map( $hash, $titles ) ), 'nav' );
-		$origins += array_fill_keys( $this->tm->ownership()->globalAmong( array_filter( array_map( $hash, array_slice( $chunks, 0, 2000 ) ) ), false ), 'site' );
-		$origins += array_fill_keys( array_keys( self::$slotted ), 'site' );
+		$site     = $this->tm->ownership()->globalAmong( array_filter( array_map( $hash, array_slice( $chunks, 0, 2000 ) ) ), false );
+		// …and those this request served translated, by their row (L28505), where one fills a place, as the bar's walker reads it.
+		$fold     = static fn( string $s ): string => Hasher::foldHoleText( $norm( $s ) );
+		$told     = array_map( $fold, $this->resolver?->said( $lang ) ?? array() );
+		$filled   = array_flip( array_map( $fold, array_slice( $chunks, 0, 2000 ) ) );
+		$brought  = array_diff_key( array_filter( $told, static fn( string $s ): bool => isset( $filled[ $s ] ) ), $origins, array_flip( $site ) );
+		$brought  = array_intersect_key( $brought, array_flip( $this->tm->ownership()->globalAmong( array_keys( $brought ), false ) ) );
+		$site     = array_merge( $site, array_keys( $brought ) );
+		$origins += array_fill_keys( array_diff( $site, $this->tm->ownership()->onlyTermsOf( $site, OriginalOnly::taxonomies() ) ), 'site' );
 		$hashes = array_keys( $origins );
 		$src    = $this->tm->rows()->sourcesForHashes( $hashes );
 		$tr     = $this->tm->rows()->translationsForHashes( $hashes );
-		// …and a changed text, read in its previous text's translation until its own is approved (L26423).
-		$prev   = $this->tm->rows()->servedRowsForHashes( array_keys( $this->tm->rows()->servingPreviousAmong( $hashes ) ) );
+		// …and what is served: of a changed text, its previous one's translation until its own is approved (L26423).
+		$served = $this->tm->rows()->servedRowsForHashes( $hashes );
+		// A row the bar could take for another is not brought: whatever either may say here (what was served, its original, this language's or a fallback's).
+		$codes = array_flip( array_merge( array( $lang ), Registry::fallbacksFor( $lang ) ) );
+		$may   = array();
+		foreach ( $told + array_fill_keys( $hashes, '' ) as $h => $text ) {
+			$may[ $h ] = array_filter( array_unique( array_map( $fold, array_merge( array( $text, (string) ( $src[ $h ] ?? '' ) ), array_column( array_intersect_key( $served[ $h ] ?? array(), $codes ), 'text' ) ) ) ) );
+		}
+		$twice   = array_filter( array_count_values( array_merge( ...array_values( $may ) ) ), static fn( int $n ): bool => $n > 1 );
+		$alone   = array_filter( $may, static fn( array $of ): bool => array() === array_intersect_key( array_flip( $of ), $twice ) );
+		$origins = array_diff_key( $origins, array_diff_key( $brought, $alone ) );
 		$pid    = function_exists( 'is_singular' ) && is_singular() ? (int) get_queried_object_id() : 0;
 		$s_set  = $pid > 0 ? array_intersect( $hashes, array_keys( $this->tm->gates()->slottedHashes() ) ) : array();
 		$pslots = array() !== $s_set ? $this->tm->rows()->postSlotTexts( $s_set, $pid, $lang ) : array();
-		$out    = $always;
-		$take   = static function ( string &$hay, string $text ): bool {
-			$at  = '' === $text ? false : strpos( $hay, $text );
-			$hay = false === $at ? $hay : substr( $hay, 0, $at ) . ' ¦ ' . substr( $hay, $at + strlen( $text ) );
-			return false !== $at;
-		};
-		$take_hole = static function ( string &$hay, string $text ): bool {
-			$re = Hasher::holePattern( $text, false );
-			if ( null === $re ) {
-				return false;
-			}
-			$folded = Hasher::foldHoleText( $hay );
-			if ( 1 !== preg_match( $re, $folded, $hm, PREG_OFFSET_CAPTURE ) ) {
-				return false;
-			}
-			$at  = (int) $hm[0][1];
-			$hay = substr( $folded, 0, $at ) . ' ¦ ' . substr( $folded, $at + strlen( (string) $hm[0][0] ) );
-			return true;
-		};
-		// Match owned `⟦n⟧` rows first, plain rows second, and observed `seen` folds last (mirrors bar-fe.js).
-		$seen    = array_flip( $this->tm->ownership()->observedAmong( $hashes ) );
-		$buckets = array( array(), array(), array() );
+		// Every way the page may say each row, [the row, as written, as compared, which]: as served, its original, its draft.
+		$seen  = array_flip( $this->tm->ownership()->observedAmong( $hashes ) );
+		$turn  = array_flip( array_values( array_unique( $origins ) ) );
+		$plain = array();
+		$holes = array( array(), array() ); // rows with a `⟦n⟧`: owned, and the folds only seen on a page
 		foreach ( $origins as $h => $from ) {
-			$b                   = str_contains( (string) ( $src[ $h ] ?? '' ), "\u{27E6}" ) ? ( isset( $seen[ $h ] ) ? 2 : 0 ) : 1;
-			$buckets[ $b ][ $h ] = $from;
-		}
-		foreach ( $buckets[0] + $buckets[1] + $buckets[2] as $h => $from ) {
-			$candidates = array_merge( self::$slotted[ $h ] ?? array(), $pslots[ $h ] ?? array(), array( $tr[ $h ][ $lang ] ?? '', $prev[ $h ][ $lang ]['text'] ?? '', $src[ $h ] ?? '' ) );
-			foreach ( array_unique( $candidates ) as $said ) {
-				$text = $norm( wp_strip_all_tags( (string) $said ) );
-				$hit  = str_contains( $text, "\u{27E6}" )
-					? ( $take_hole( $glued, $text ) || ( ( '' === $from || 'form' === $from ) && $take_hole( $attrs, $text ) ) )
-					: ( $take( $glued, $text ) || ( ( '' === $from || 'form' === $from ) && $take( $attrs, $text ) ) || ( '' !== $text && str_contains( $media_hay, ' ' . $text . ' ' ) ) );
-				if ( $hit ) {
-					$out[ $h ] ??= $from;
-					break;
+			$holed = str_contains( (string) ( $src[ $h ] ?? '' ), "\u{27E6}" );
+			$had   = array( '' => true );
+			foreach ( array( array_merge( self::$slotted[ $h ] ?? array(), $pslots[ $h ]['served'] ?? array(), array( $brought[ $h ] ?? $served[ $h ][ $lang ]['text'] ?? '' ) ), array( $src[ $h ] ?? '' ), array_merge( $pslots[ $h ]['drafts'] ?? array(), array( $tr[ $h ][ $lang ] ?? '' ) ) ) as $which => $says ) {
+				foreach ( $says as $said ) {
+					$file = $norm( wp_strip_all_tags( (string) $said ) );
+					$text = Hasher::foldHoleText( $file );
+					if ( isset( $had[ $text ] ) ) {
+						continue;
+					}
+					$had[ $text ] = true;
+					$row          = array( (string) $h, $file, $text, $which );
+					if ( $holed ) {
+						$holes[ isset( $seen[ $h ] ) ? 1 : 0 ][] = $row;
+					} else {
+						$plain[] = $row;
+					}
 				}
 			}
 		}
-		return $this->inScripts( $page, $out );
+		// An origin before the next, in each the longest first, and of two rows that say the same, the one served so.
+		$first = static fn( array $a, array $b ): int => array( $turn[ $origins[ $a[0] ] ], strlen( $b[2] ), $a[3] ) <=> array( $turn[ $origins[ $b[0] ] ], strlen( $a[2] ), $b[3] );
+		usort( $plain, $first );
+		usort( $holes[0], $first );
+		usort( $holes[1], $first );
+		$out = array();
+		// A text that fills its place, from tag to tag, before one said inside another («Questions», «Frequent questions»).
+		foreach ( array( array( $holes[0], false ), array( $plain, true ), array( $plain, false ), array( $holes[1], false ) ) as [ $rows, $whole ] ) {
+			foreach ( $rows as [ $h, $file, $text ] ) {
+				$from = $origins[ $h ];
+				if ( isset( $out[ $h ] ) || ( 'nav' === $from && ! $whole ) ) { // another page's title inside a sentence is that sentence's word
+					continue;
+				}
+				if ( self::take( $words, $text, $whole ) || ( ( '' === $from || 'form' === $from ) && self::take( $attrs, $text, $whole ) ) || str_contains( $media_hay, ' ' . $file . ' ' ) ) {
+					$out[ $h ] = $from;
+				}
+			}
+		}
+		$this->site = array_map( 'strval', array_intersect_key( $src, array_intersect( $out, array( 'site' ) ), $alone ) );
+		return $this->inScripts( $page, $always + array_intersect_key( $origins, $out ) ); // in the page's order: «all texts» lists it
+	}
+
+	/**
+	 * Words as compared — read as typed: WordPress may have curled the quotes and dashes a row holds — on one line,
+	 * and where in it a tag, or an attribute's value, begins or ends (true: a BLOCK's).
+	 *
+	 * @return array{0:string,1:array<int,bool>}
+	 */
+	private static function line( string $marked ): array {
+		$text  = '';
+		$edges = array( 0 => true );
+		$typed = Hasher::foldHoleText( html_entity_decode( $marked, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
+		foreach ( (array) preg_split( '/(\s*(?:[' . self::EDGE . self::BLOCK . ']\s*)+)/u', $typed, -1, PREG_SPLIT_DELIM_CAPTURE ) as $i => $part ) {
+			if ( 0 === $i % 2 ) {
+				$text .= $part;
+				continue;
+			}
+			$block                    = str_contains( (string) $part, self::BLOCK );
+			$edges[ strlen( $text ) ] = $block;
+			$text                    .= str_contains( (string) $part, ' ' ) ? ' ' : '';
+			$edges[ strlen( $text ) ] = $block;
+		}
+		$edges[ strlen( $text ) ] = true;
+		return array( $text, $edges );
+	}
+
+	/**
+	 * Take $text out of a line() once: where it fills the place between two edges ($whole), or anywhere but inside
+	 * a word. What is taken keeps its length, so the edges stay where they were.
+	 *
+	 * @param array{0:string,1:array<int,bool>} $line
+	 */
+	private static function take( array &$line, string $text, bool $whole ): bool {
+		$hole = $whole ? null : Hasher::holePattern( $text, false );
+		if ( null !== $hole ) {
+			$from = 0;
+			do {
+				if ( 1 !== preg_match( $hole, $line[0], $m, PREG_OFFSET_CAPTURE, $from ) ) {
+					return false;
+				}
+				[ $text, $at ] = $m[0];
+				$from          = $at + max( 1, strlen( mb_substr( $text, 0, 1 ) ) );
+				$past          = false;
+				foreach ( array_slice( $m, 1 ) as [ $fill, $k ] ) {
+					for ( $end = $k + strlen( $fill ), ++$k; $k < $end; $k++ ) {
+						$past = $past || ( $line[1][ $k ] ?? false );
+					}
+				}
+			} while ( $past );
+		} else {
+			$at = strpos( $line[0], $text );
+			while ( false !== $at && ( ! self::ends( $line, $at, $whole ) || ! self::ends( $line, $at + strlen( $text ), $whole ) ) ) {
+				$at = strpos( $line[0], $text, $at + 1 );
+			}
+		}
+		if ( false === $at || '' === $text ) {
+			return false;
+		}
+		$line[0] = substr_replace( $line[0], strlen( $text ) > 1 ? str_pad( '¦', strlen( $text ) ) : ' ', $at, strlen( $text ) );
+		return true;
+	}
+
+	/**
+	 * May a text begin or end here? At an edge, and unless $edge is asked for, wherever no word goes on (told only
+	 * in the scripts that put spaces between words).
+	 *
+	 * @param array{0:string,1:array<int,bool>} $line
+	 */
+	private static function ends( array $line, int $at, bool $edge ): bool {
+		return isset( $line[1][ $at ] ) || ( ! $edge && 1 !== preg_match( '/\G(?<=' . self::LETTER . ')' . self::LETTER . '/u', $line[0], $m, 0, $at ) );
 	}
 
 	/** @return list<string> short samples of visible text literals detected inside inline author scripts. */

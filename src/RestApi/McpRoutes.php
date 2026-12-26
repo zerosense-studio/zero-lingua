@@ -171,7 +171,7 @@ final class McpRoutes {
 				$review = (string) ( ( $row['meta'] ?? array() )[ $lang ]['review'] ?? '' );
 				$skip   = ! empty( $row['locked'] ) || ! empty( $row['machine'] ) || ( (string) ( $row['written'] ?? '' ) === $lang );
 				$untr   = ! $skip && '' === $text;
-				$draft  = '' !== $text && TranslationMemory::REVIEW_APPROVED !== $review;
+				$draft  = empty( $row['locked'] ) && '' !== $text && TranslationMemory::REVIEW_APPROVED !== $review;
 				$keep   = match ( $status ) {
 					'untranslated'          => $untr,
 					'draft', 'needs_review' => $draft,

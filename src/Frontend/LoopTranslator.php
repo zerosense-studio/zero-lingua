@@ -43,7 +43,9 @@ final class LoopTranslator {
 
 	public function registerCollector(): void {
 		add_action( 'update_option_etch_loops', array( $this, 'collect' ) );
-		add_action( 'admin_init', array( $this, 'collect' ) );
+		if ( ! wp_doing_ajax() ) {
+			add_action( 'admin_init', array( $this, 'collect' ) );
+		}
 	}
 
 	public function registerApplier(): void {

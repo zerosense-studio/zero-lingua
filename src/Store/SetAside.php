@@ -179,6 +179,12 @@ final class SetAside {
 	public function setAsideFor( array $hashes, string $lang = '' ): array {
 		global $wpdb;
 		$hashes = array_values( array_unique( array_filter( array_map( 'strval', $hashes ), static fn( string $h ): bool => 1 === preg_match( '/^[a-f0-9]{32}$/', $h ) ) ) );
+		if ( array() === $hashes ) {
+			return array();
+		}
+		if ( count( $hashes ) > 1 && null === $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$wpdb->options} WHERE option_name LIKE %s LIMIT 1", $wpdb->esc_like( Persisted::SET_ASIDE ) . '%' ) ) ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			return array();
+		}
 		$out    = array();
 		foreach ( array_chunk( $hashes, 100 ) as $chunk ) {
 			$likes = implode( ' OR ', array_fill( 0, count( $chunk ), 'option_name LIKE %s' ) );

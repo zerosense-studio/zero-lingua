@@ -67,7 +67,7 @@ final class ModelCatalog {
 	 * @return string the cause of the failure ('' = the list is fresh)
 	 */
 	public static function refresh( AiClient $client, string $provider ): string {
-		$fresh = $client->listModels();
+		$fresh = $client->listModels( $provider );
 		if ( array() !== $fresh ) {
 			set_transient( self::PREFIX . $provider, $fresh, self::TTL );
 			delete_transient( self::WAIT . $provider );

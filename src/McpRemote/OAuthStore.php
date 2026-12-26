@@ -13,6 +13,7 @@ use ZeroLingua\Core\Lock;
 use ZeroLingua\Core\Persisted;
 use ZeroLingua\Security\PublicHttp;
 use ZeroLingua\Security\Authz;
+use ZeroLingua\Store\MemoryState;
 
 final class OAuthStore {
 
@@ -86,9 +87,13 @@ final class OAuthStore {
 			function () use ( $fn, &$result ): void {
 				if ( function_exists( 'wp_cache_delete' ) ) {
 					wp_cache_delete( Persisted::MCP_OAUTH, 'options' );
+					wp_cache_delete( 'notoptions', 'options' ); // core notes a failed read there as «no such row»
 				}
 				$data = $this->read();
-				$raw  = $data;
+				if ( MemoryState::readFailed() ) {
+					return; // unread is not empty: writing now would drop every connection
+				}
+				$raw = $data;
 				self::prune( $data );
 				list( $next, $out ) = $fn( $data );
 				if ( null !== $next && $next !== $raw && ! update_option( Persisted::MCP_OAUTH, $next, false ) ) {

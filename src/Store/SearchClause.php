@@ -13,6 +13,7 @@ declare(strict_types=1);
 namespace ZeroLingua\Store;
 
 use ZeroLingua\Lang\Registry;
+use ZeroLingua\Seo\OriginalOnly;
 
 final class SearchClause {
 
@@ -23,19 +24,20 @@ final class SearchClause {
 	 */
 	public static function served( string $lang, string $like, array $columns ): string {
 		global $wpdb;
-		$p = $wpdb->posts;
+		$p   = $wpdb->posts;
+		$but = OriginalOnly::postClause( "{$p}.ID" ); // those, by kept()
 		if ( in_array( 'post_content', $columns, true ) ) {
 			[ $from, $match ] = self::servedRow( $lang, $like, true );
 			// The language's texts read once, then their posts: three times cheaper than a probe per
 			// post and text (66 against 200 ms at 2,000 pages × 4 languages, MariaDB 11.8).
-			return "{$p}.ID IN ( SELECT sp.post_id FROM {$from} STRAIGHT_JOIN " . Schema::stringPost() . " sp ON sp.hash = t.hash WHERE {$match} )";
+			return "{$p}.ID IN ( SELECT sp.post_id FROM {$from} STRAIGHT_JOIN " . Schema::stringPost() . " sp ON sp.hash = t.hash WHERE {$match} ){$but}";
 		}
 		[ $from, $match ] = self::servedRow( $lang, $like, false );
 		$keys             = array();
 		foreach ( array_intersect( array( 'post_title', 'post_excerpt' ), $columns ) as $column ) {
 			$keys[] = "MD5( TRIM( {$p}.{$column} ) )";
 		}
-		return array() === $keys ? '' : "EXISTS ( SELECT 1 FROM {$from} WHERE t.hash IN ( " . implode( ', ', $keys ) . " ) AND {$match} )";
+		return array() === $keys ? '' : "EXISTS ( SELECT 1 FROM {$from} WHERE t.hash IN ( " . implode( ', ', $keys ) . " ) AND {$match} ){$but}";
 	}
 
 	/**
@@ -45,6 +47,13 @@ final class SearchClause {
 	public static function source( string $like ): string {
 		global $wpdb;
 		return (string) $wpdb->prepare( "{$wpdb->posts}.ID IN ( SELECT sp.post_id FROM " . Schema::strings() . ' s STRAIGHT_JOIN ' . Schema::stringPost() . ' sp ON sp.hash = s.hash WHERE s.source_text LIKE %s )', $like ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- our tables
+	}
+
+	/** The posts kept in the original among those $source finds: in any language they are found by it. '' where nothing is kept. */
+	public static function kept( string $source ): string {
+		global $wpdb;
+		$not = OriginalOnly::postClause( "{$wpdb->posts}.ID" );
+		return '' === $not || '' === $source ? '' : "( {$source} AND NOT ( 1 = 1{$not} ) )";
 	}
 
 	/**
@@ -57,7 +66,7 @@ final class SearchClause {
 			return '';
 		}
 		global $wpdb;
-		return (string) $wpdb->prepare( "{$wpdb->posts}.ID IN ( SELECT si.post_id FROM " . Schema::searchIndex() . ' si WHERE si.lang = %s AND MATCH(si.content) AGAINST(%s IN BOOLEAN MODE) )', $lang, $boolean ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- our table
+		return (string) $wpdb->prepare( "{$wpdb->posts}.ID IN ( SELECT si.post_id FROM " . Schema::searchIndex() . ' si WHERE si.lang = %s AND MATCH(si.content) AGAINST(%s IN BOOLEAN MODE) )', $lang, $boolean ) . ( '' === $lang ? '' : OriginalOnly::postClause( "{$wpdb->posts}.ID" ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- our table
 	}
 
 	/** InnoDB default 4+ character stopwords (`INFORMATION_SCHEMA.INNODB_FT_DEFAULT_STOPWORD`). */

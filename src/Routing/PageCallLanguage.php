@@ -23,6 +23,9 @@ final class PageCallLanguage {
 	/** The namespaces that keep their own road — see the class note. */
 	private const OWN_ROAD = array( RestUrl::NAMESPACE_BRICKS, 'zero-lingua/v1' );
 
+	/** REST routes whose language comes from their `?url=` argument, never Referer/header. */
+	private const OEMBED_ROUTES = array( 'oembed/1.0/embed', 'oembed/1.0/proxy' );
+
 	/**
 	 * @param \Closure():void|null $arm  RenderAdapter::armPageCall(): the per-block swap, and the loop announced.
 	 * @param \Closure():void|null $vary Sends «Vary: Referer»; the header() call by default.
@@ -52,12 +55,27 @@ final class PageCallLanguage {
 		if ( null !== $this->arm && null !== $this->target( $this->router->languageOf( $uri ) ) && $this->router->readsHeadless() ) {
 			( $this->arm )();
 		}
-		if ( ! $this->asksThePage( $uri ) ) {
+		if ( ! $this->hasLiveTarget() ) {
+			return;
+		}
+		$path = HomeUrl::relativeTo( (string) wp_parse_url( $uri, PHP_URL_PATH ), HomeUrl::path() );
+		if ( null !== $this->registry->byPrefix( explode( '/', $path )[0] ) ) {
+			return;
+		}
+		$ajax  = self::isPageAjax( $path );
+		$route = $ajax ? null : self::restRoute( $path );
+		if ( null !== $route && in_array( $route, self::OEMBED_ROUTES, true ) ) {
+			parse_str( (string) wp_parse_url( $uri, PHP_URL_QUERY ), $args );
+			$url = is_string( $args['url'] ?? null ) ? $args['url'] : '';
+			$this->applyLanguage( '' !== $url ? $this->target( $this->router->languageOfPage( $url ) ) : null );
+			return;
+		}
+		if ( ! $ajax && ( null === $route || self::isOwnRoad( $route ) ) ) {
 			return;
 		}
 		if ( null !== $this->vary ) {
 			( $this->vary )();
-		} elseif ( self::isAjaxOrWcAjax() ) {
+		} elseif ( $ajax ) {
 			self::sendVary( null );
 		} else {
 			// After the Store API's own CORS headers (10), whose «Vary: Origin» REPLACES any
@@ -70,6 +88,10 @@ final class PageCallLanguage {
 			( $this->asked )( $asked );
 		}
 		$code = null !== $asked ? $this->target( $asked ) : ( '' !== $named ? $this->target( Registry::sanitizeCode( $named ) ) : $this->target( $this->router->languageOfPage( $referer ) ) );
+		$this->applyLanguage( $code );
+	}
+
+	private function applyLanguage( ?string $code ): void {
 		if ( null === $code ) {
 			return;
 		}
@@ -80,32 +102,13 @@ final class PageCallLanguage {
 		}
 	}
 
-	/**
-	 * Is this a call whose language the page that made it decides? An unprefixed REST or
-	 * admin-ajax request, outside OWN_ROAD — on a site where some page is in a live
-	 * language other than the default.
-	 */
-	private function asksThePage( string $uri ): bool {
-		if ( ! $this->hasLiveTarget() ) {
-			return false;
-		}
-		$path = HomeUrl::relativeTo( (string) wp_parse_url( $uri, PHP_URL_PATH ), HomeUrl::path() );
-		if ( null !== $this->registry->byPrefix( explode( '/', $path )[0] ) ) {
-			return false; // it names a language: the Router's, whatever it answers
-		}
-		if ( self::isAjaxOrWcAjax() ) {
-			return true;
-		}
-		$route = self::restRoute( $path );
-		if ( null === $route ) {
-			return false;
-		}
+	private static function isOwnRoad( string $route ): bool {
 		foreach ( self::OWN_ROAD as $namespace ) {
 			if ( $route === $namespace || str_starts_with( $route, $namespace . '/' ) ) {
-				return false;
+				return true;
 			}
 		}
-		return true;
+		return false;
 	}
 
 	/**
@@ -142,9 +145,10 @@ final class PageCallLanguage {
 		return false;
 	}
 
-	private static function isAjaxOrWcAjax(): bool {
-		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only presence check for Woo's front-end endpoint.
-		return wp_doing_ajax() || ! empty( $_GET['wc-ajax'] );
+	/** admin-ajax, or a plugin's own front-end door: WooCommerce's `wc-ajax`, EventON's `evo-ajax` (its REST route carries it too). */
+	private static function isPageAjax( string $path ): bool {
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only presence checks.
+		return wp_doing_ajax() || ! empty( $_GET['wc-ajax'] ) || ( ! empty( $_GET['evo-ajax'] ) && null === self::restRoute( $path ) );
 	}
 
 	/**

@@ -25,7 +25,7 @@ final class HomeUrl {
 	 */
 	private static int $parked = 0;
 
-	/** @var array<string,string> root() per blog and scheme — see root(). */
+	/** @var array<string,string> cached root(), root => authority (a|...), and blog => raw|path (p|...). */
 	private static array $roots = array();
 
 	/**
@@ -203,19 +203,17 @@ final class HomeUrl {
 	 * Woo\OrderLanguage, WsFormRedirect and CommentRedirect read a language from one only when it passes.
 	 */
 	public static function owns( string $url ): bool {
-		if ( '' === (string) wp_parse_url( $url, PHP_URL_HOST ) ) {
+		$parts = wp_parse_url( str_starts_with( $url, '//' ) ? 'https:' . $url : $url );
+		if ( ! is_array( $parts ) || empty( $parts['host'] ) ) {
 			return false;
 		}
-		$auth = HostMap::authorityOfUrl( $url );
-		if ( '' === $auth ) {
-			return false;
-		}
+		$auth      = HostMap::authorityOfUrl( $url );
 		$root      = self::root();
-		$root_host = strtolower( (string) wp_parse_url( $root, PHP_URL_HOST ) );
-		if ( ( '' === $root_host || HostMap::authorityOfUrl( $root ) !== $auth ) && ! HostMap::ownsUrl( $url ) ) {
+		$root_auth = self::$roots[ 'a|' . $root ] ??= ( '' === (string) wp_parse_url( $root, PHP_URL_HOST ) ? '' : HostMap::authorityOfUrl( $root ) );
+		if ( '' === $auth || ( ( '' === $root_auth || $root_auth !== $auth ) && null === HostMap::codeForHost( $auth ) ) ) {
 			return false;
 		}
-		$path = trim( (string) wp_parse_url( $url, PHP_URL_PATH ), '/' );
+		$path = trim( (string) ( $parts['path'] ?? '' ), '/' );
 		$home = self::path();
 		return '' === $home || $path === $home || str_starts_with( $path, $home . '/' );
 	}
@@ -248,8 +246,9 @@ final class HomeUrl {
 	 * dir and loop. The option honours WP_HOME and is autoloaded.
 	 */
 	public static function path(): string {
-		$home = get_option( 'home' );
-		return trim( (string) wp_parse_url( is_scalar( $home ) ? (string) $home : '', PHP_URL_PATH ), '/' );
+		$raw  = get_option( 'home' );
+		$home = is_scalar( $raw ) ? (string) $raw : '';
+		return self::$roots[ 'p|' . $home ] ??= ( '' === $home ? '' : trim( (string) wp_parse_url( $home, PHP_URL_PATH ), '/' ) );
 	}
 
 	/**

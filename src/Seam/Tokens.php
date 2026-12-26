@@ -32,11 +32,13 @@ final class Tokens extends \WP_HTML_Tag_Processor {
 	 *                            input), which callers read as «no position, skip».
 	 */
 	public function span(): array {
+		if ( self::STATE_COMPLETE === $this->parser_state || self::STATE_INCOMPLETE_INPUT === $this->parser_state ) {
+			return array( -1, 0 );
+		}
 		if ( ! $this->set_bookmark( self::AT ) ) {
 			return array( -1, 0 );
 		}
 		$at = $this->bookmarks[ self::AT ];
-		$this->release_bookmark( self::AT );
 		return array( (int) $at->start, (int) $at->length );
 	}
 }

@@ -46,10 +46,19 @@ final class BlockStylesByLocale {
 		if ( false !== $pre || '' === $option ) {
 			return $pre;
 		}
+		$pack_key = 'styles-' . substr( $option, strlen( Persisted::BLOCK_STYLES_STEM ) );
+		$copy     = \ZeroLingua\Store\ServingPack::readRaw( $pack_key );
+		if ( is_array( $copy ) && isset( $copy['hash'], $copy['blocks'] ) && is_array( $copy['blocks'] ) ) {
+			return $copy;
+		}
 		$copy = get_option( $option, null );
 		// Core reads `hash` and `blocks` off whatever it is handed: a row that is not
 		// that shape is no copy, and an empty hash never matches, so it recomputes.
-		return is_array( $copy ) && isset( $copy['hash'], $copy['blocks'] ) && is_array( $copy['blocks'] ) ? $copy : array( 'hash' => '', 'blocks' => array() );
+		if ( is_array( $copy ) && isset( $copy['hash'], $copy['blocks'] ) && is_array( $copy['blocks'] ) ) {
+			\ZeroLingua\Store\ServingPack::writeRaw( $pack_key, $copy );
+			return $copy;
+		}
+		return array( 'hash' => '', 'blocks' => array() );
 	}
 
 	/**
@@ -59,7 +68,10 @@ final class BlockStylesByLocale {
 	public function keep( $value ) {
 		$option = $this->option();
 		if ( '' !== $option && is_array( $value ) ) {
-			update_option( $option, $value, false );
+			$pack_key = 'styles-' . substr( $option, strlen( Persisted::BLOCK_STYLES_STEM ) );
+			if ( ! \ZeroLingua\Store\ServingPack::writeRaw( $pack_key, $value ) ) {
+				update_option( $option, $value, false );
+			}
 		}
 		return $value;
 	}

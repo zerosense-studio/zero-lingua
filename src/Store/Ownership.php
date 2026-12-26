@@ -83,41 +83,45 @@ final class Ownership {
 	}
 
 	/**
-	 * Per-hash source flags in one indexed IN() read: observed by the HTML seam, in a real
-	 * site-wide container (excluding import-only/post-field latches), or claimed by a term.
+	 * Per-hash source text, lock bit and flags in one indexed IN() read, also priming `global_memo`
+	 * so a following `primeApproval()` does not re-read `zl_strings`.
 	 *
 	 * @param string[] $hashes
-	 * @return array{seen: array<string,bool>, siteWide: array<string,bool>, terms: list<string>}
+	 * @return array{sources: array<string,string>, locked: array<string,true>, seen: array<string,bool>, siteWide: array<string,bool>, terms: list<string>}
 	 */
 	public function sourceFlagsAmong( array $hashes ): array {
-		$out    = array(
-			'seen'     => array(),
-			'siteWide' => array(),
-			'terms'    => array(),
-		);
+		$this->state->syncBlog();
+		$out = array( 'sources' => array(), 'locked' => array(), 'seen' => array(), 'siteWide' => array(), 'terms' => array() );
 		$hashes = MemoryState::cleanStrings( $hashes );
 		if ( empty( $hashes ) ) {
 			return $out;
 		}
 		global $wpdb;
-		$table        = Schema::strings();
-		$placeholders = MemoryState::placeholders( count( $hashes ) );
-		$rows         = (array) $wpdb->get_results(
-			$wpdb->prepare( "SELECT hash, is_global, producers FROM {$table} WHERE hash IN ({$placeholders})", ...$hashes ), // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-			ARRAY_A
-		);
-		foreach ( $rows as $r ) {
-			$h    = (string) $r['hash'];
-			$prod = (int) $r['producers'];
-			$glob = 1 === (int) $r['is_global'];
-			if ( ( $prod & Producer::OBSERVED ) > 0 ) {
-				$out['seen'][ $h ] = true;
+		$table = Schema::strings();
+		foreach ( array_chunk( $hashes, 500 ) as $chunk ) {
+			foreach ( $chunk as $h ) {
+				$this->state->global_memo[ $h ] = false;
 			}
-			if ( $glob && ( $prod & Producer::SITE_WIDE ) > 0 ) {
-				$out['siteWide'][ $h ] = true;
-			}
-			if ( $glob && ( $prod & Producer::TERM ) > 0 ) {
-				$out['terms'][] = $h;
+			$placeholders = MemoryState::placeholders( count( $chunk ) );
+			$rows         = (array) $wpdb->get_results( $wpdb->prepare( "SELECT hash, source_text, is_global, producers, locked FROM {$table} WHERE hash IN ({$placeholders})", ...$chunk ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+			foreach ( $rows as $r ) {
+				$h                              = (string) $r['hash'];
+				$prod                           = (int) $r['producers'];
+				$glob                           = 1 === (int) $r['is_global'];
+				$this->state->global_memo[ $h ] = $glob;
+				$out['sources'][ $h ]           = (string) ( $r['source_text'] ?? '' );
+				if ( 1 === (int) ( $r['locked'] ?? 0 ) ) {
+					$out['locked'][ $h ] = true;
+				}
+				if ( ( $prod & Producer::OBSERVED ) > 0 ) {
+					$out['seen'][ $h ] = true;
+				}
+				if ( $glob && ( $prod & Producer::SITE_WIDE ) > 0 ) {
+					$out['siteWide'][ $h ] = true;
+				}
+				if ( $glob && ( $prod & Producer::TERM ) > 0 ) {
+					$out['terms'][] = $h;
+				}
 			}
 		}
 		return $out;
@@ -147,6 +151,26 @@ final class Ownership {
 			$out[ (string) $r['hash'] ][] = (int) $r['term_id'];
 		}
 		return $out;
+	}
+
+	/**
+	 * Of these hashes, the ones nothing but terms of these taxonomies says (no menu, no option, no other taxonomy).
+	 *
+	 * @param string[] $hashes
+	 * @param string[] $taxonomies
+	 * @return string[]
+	 */
+	public function onlyTermsOf( array $hashes, array $taxonomies ): array {
+		$hashes = MemoryState::cleanStrings( $hashes );
+		if ( array() === $hashes || array() === $taxonomies || ! Schema::has( Schema::TERM_CLAIMS_SINCE ) ) {
+			return array();
+		}
+		global $wpdb;
+		$table  = Schema::strings();
+		$claims = Schema::termClaims();
+		$in     = MemoryState::placeholders( count( $hashes ) );
+		$tax    = MemoryState::placeholders( count( $taxonomies ) );
+		return array_map( 'strval', (array) $wpdb->get_col( $wpdb->prepare( "SELECT s.hash FROM {$table} s INNER JOIN {$claims} c ON c.hash = s.hash INNER JOIN {$wpdb->term_taxonomy} tt ON tt.term_id = c.term_id WHERE ( s.producers & ~%d ) = %d AND s.hash IN ({$in}) GROUP BY s.hash HAVING SUM( tt.taxonomy NOT IN ({$tax}) ) = 0", ...array_merge( array( Producer::IMPORT, Producer::TERM ), $hashes, $taxonomies ) ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 	}
 
 	/**
@@ -531,6 +555,18 @@ final class Ownership {
 		return $this->state->owners_memo[ $hash ];
 	}
 
+	/** Is it one of the texts this post or term lists as its own? One read per object, however many texts are asked. */
+	public function lists( string $kind, int $id, string $hash ): bool {
+		$this->state->syncBlog();
+		$term = PostAbsent::TERM === $kind;
+		if ( ! isset( $this->state->listed[ $kind . $id ] ) ) {
+			global $wpdb;
+			$sql = $term ? 'SELECT hash FROM ' . Schema::termClaims() . ' WHERE term_id = %d' : 'SELECT hash FROM ' . Schema::stringPost() . ' WHERE post_id = %d';
+			$this->state->listed[ $kind . $id ] = $term && ! Schema::has( Schema::TERM_CLAIMS_SINCE ) ? array() : array_fill_keys( array_map( 'strval', (array) $wpdb->get_col( $wpdb->prepare( $sql, $id ) ) ), true ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+		}
+		return isset( $this->state->listed[ $kind . $id ][ $hash ] );
+	}
+
 	/**
 	 * isGlobal() and owningPostIds() for many hashes in two reads, into the same memos, for a caller asking both
 	 * per row (Authz::canApproveHash()). Memoised hashes are not asked again; answers match the one-hash reads.
@@ -577,6 +613,7 @@ final class Ownership {
 		$this->state->syncBlog();
 		// A membership write moves what a post's served texts are (servedTexts()).
 		$this->state->served_texts = array();
+		$this->state->listed       = array();
 		foreach ( $hashes as $hash ) {
 			unset( $this->state->owners_memo[ (string) $hash ] );
 		}

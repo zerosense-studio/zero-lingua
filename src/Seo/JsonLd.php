@@ -1,7 +1,8 @@
 <?php
 /**
  * The readable text of a page's JSON-LD in the served language (rung 3, per vendor, on output). Allow-list
- * only (`name`, `description`, `headline`, `alternateName`), so a `price` never reaches Translate\Numbers.
+ * only (`name`, `description`, `headline`, `alternateName`), so a `price` never reaches Translate\Numbers. For
+ * a vendor that prints stored addresses (Yoast's indexables, always the source's), its page addresses too.
  *
  * @package ZeroLingua
  */
@@ -12,6 +13,9 @@ namespace ZeroLingua\Seo;
 
 use ZeroLingua\Core\Hooks;
 use ZeroLingua\Lang\Context;
+use ZeroLingua\Lang\Registry;
+use ZeroLingua\Routing\HomeUrl;
+use ZeroLingua\Store\ServingPack;
 use ZeroLingua\Translate\Resolver;
 
 final class JsonLd {
@@ -19,18 +23,19 @@ final class JsonLd {
 	/** The readable members, and the whole of them. `alternateName` is the key schema.org gives a second, shorter title — prose by definition. */
 	public const READABLE = array( 'name', 'description', 'headline', 'alternateName' );
 
-	/** `@type` values whose leaves are an identity rather than prose — see the class docblock, rule 3. */
-	private const OPAQUE_TYPES = array( 'Person' );
-
-	/** WooCommerce's product node: READABLE minus `description`, which already has an owner. Keep in step with READABLE. */
-	private const WOO_READABLE = array( 'name', 'headline', 'alternateName' );
+	private const READABLE_MAP     = array( 'name' => true, 'description' => true, 'headline' => true, 'alternateName' => true );
+	private const WOO_READABLE_MAP = array( 'name' => true, 'headline' => true, 'alternateName' => true );
+	private const OPAQUE_MAP       = array( 'Person' => true );
+	private const ADDRESS_MAP      = array( '@id' => true, 'url' => true, 'item' => true, 'target' => true );
 
 	/** Priority 20: `Frontend\ClassicContentFilters` owns `description` at 10. */
 	private const WOO_PRIORITY = 20;
 
+	/** @param (\Closure(string[]):array<string,string>)|null $links The source addresses that change here (Routing\InternalLinks); null: the vendor prints live ones. */
 	public function __construct(
 		private readonly Resolver $resolver,
-		private readonly Context $context
+		private readonly Context $context,
+		private readonly ?\Closure $links = null
 	) {}
 
 	public function register(): void {
@@ -78,7 +83,7 @@ final class JsonLd {
 	 * @return mixed
 	 */
 	public function graph( $graph ) {
-		return $this->apply( $graph, self::READABLE );
+		return $this->apply( $graph, self::READABLE_MAP );
 	}
 
 	/**
@@ -89,7 +94,45 @@ final class JsonLd {
 	 * @return mixed
 	 */
 	public function graphWhile( string $action, $graph ) {
-		return doing_action( $action ) ? $this->graph( $graph ) : $graph;
+		return doing_action( $action ) ? $this->graph( $this->addresses( $graph ) ) : $graph;
+	}
+
+	/**
+	 * The graph with every page address in this language, `@id` included: a reference and what it names move
+	 * together. A fragment on the home (`/#website`, `/#organization`) names the site, the same in every language.
+	 *
+	 * @param mixed $graph
+	 * @return mixed
+	 */
+	private function addresses( $graph ) {
+		if ( null === $this->links || ! is_array( $graph ) || ! $this->context->localizingLinks() ) {
+			return $graph;
+		}
+		$ask   = array();
+		$homes = array( '', Registry::prefixOf( ( new Registry() )->default() ) ); // `/en/#website` too
+		self::readdress( $graph, $homes, $ask );
+		$map = array() === $ask ? array() : ( $this->links )( array_map( 'strval', array_keys( $ask ) ) );
+		return array() === $map ? $graph : self::readdress( $graph, $homes, $ask, $map );
+	}
+
+	/**
+	 * @param array<mixed>         $node
+	 * @param string[]             $homes the paths of the home
+	 * @param array<string,true>   $ask the addresses met
+	 * @param array<string,string> $map what they change to
+	 * @return array<mixed>
+	 */
+	private static function readdress( array $node, array $homes, array &$ask, array $map = array(), bool $in = false ): array {
+		foreach ( $node as $key => $value ) {
+			$named = isset( self::ADDRESS_MAP[ (string) $key ] ) || ( $in && is_int( $key ) );
+			if ( is_array( $value ) ) {
+				$node[ $key ] = self::readdress( $value, $homes, $ask, $map, $named );
+			} elseif ( $named && is_string( $value ) && ! ( str_contains( $value, '#' ) && in_array( HomeUrl::relativeTo( (string) wp_parse_url( $value, PHP_URL_PATH ), HomeUrl::path() ), $homes, true ) ) ) {
+				$ask[ $value ] = true;
+				$node[ $key ]  = $map[ $value ] ?? $value;
+			}
+		}
+		return $node;
 	}
 
 	/** The action this filter must be printing inside of, or null when the vendor applies it only on the way to the page. */
@@ -108,12 +151,12 @@ final class JsonLd {
 	 * @return mixed
 	 */
 	public function wooProduct( $markup ) {
-		return $this->apply( $markup, self::WOO_READABLE );
+		return $this->apply( $markup, self::WOO_READABLE_MAP );
 	}
 
 	/**
-	 * @param mixed    $graph
-	 * @param string[] $keys
+	 * @param mixed              $graph
+	 * @param array<string,true> $keys
 	 * @return mixed
 	 */
 	private function apply( $graph, array $keys ) {
@@ -124,20 +167,23 @@ final class JsonLd {
 			return $graph;
 		}
 		$lang = $this->context->code();
-		// Every leaf the walk is about to translate, asked in ONE read first — the walk
-		// then finds each in the memo instead of asking for it alone (Resolver::primeTexts()).
-		$leaves = array();
-		self::leaves( $graph, $keys, $leaves );
-		$this->resolver->primeTexts( $leaves, $lang );
+		if ( ! ServingPack::coversChain( $lang ) ) {
+			$leaves = array();
+			self::leaves( $graph, $keys, $leaves );
+			if ( array() === $leaves ) {
+				return $graph;
+			}
+			$this->resolver->primeTexts( $leaves, $lang );
+		}
 		return $this->walk( $graph, $keys, $lang );
 	}
 
 	/**
 	 * walk()'s own selection, reading only: the strings it would hand to translateText().
 	 *
-	 * @param array<mixed> $node
-	 * @param string[]     $keys
-	 * @param string[]     $out
+	 * @param array<mixed>       $node
+	 * @param array<string,true> $keys
+	 * @param string[]           $out
 	 */
 	private static function leaves( array $node, array $keys, array &$out ): void {
 		$opaque = self::isOpaque( $node );
@@ -146,7 +192,7 @@ final class JsonLd {
 				self::leaves( $value, $keys, $out );
 				continue;
 			}
-			if ( $opaque || ! is_string( $value ) || '' === $value || ! in_array( (string) $key, $keys, true ) ) {
+			if ( $opaque || ! is_string( $value ) || '' === $value || ! isset( $keys[ (string) $key ] ) ) {
 				continue;
 			}
 			$out[] = $value;
@@ -156,8 +202,8 @@ final class JsonLd {
 	/**
 	 * Translate the readable leaves of one node and of everything below it.
 	 *
-	 * @param array<mixed> $node
-	 * @param string[]     $keys
+	 * @param array<mixed>       $node
+	 * @param array<string,true> $keys
 	 * @return array<mixed>
 	 */
 	private function walk( array $node, array $keys, string $lang ): array {
@@ -169,12 +215,12 @@ final class JsonLd {
 				$node[ $key ] = $this->walk( $value, $keys, $lang );
 				continue;
 			}
-			if ( $opaque || ! is_string( $value ) || '' === $value || ! in_array( (string) $key, $keys, true ) ) {
+			if ( $opaque || ! is_string( $value ) || '' === $value || ! isset( $keys[ (string) $key ] ) ) {
 				continue;
 			}
 			// $plain: a JSON-LD value is data, not markup (class docblock). null is
 			// «serve the source», as at every other call site in the product.
-			$node[ $key ] = $this->resolver->translateText( $value, $lang, false, false, null, true ) ?? $value;
+			$node[ $key ] = null !== OriginalOnly::subject() && $this->resolver->wasRefused( $value ) ? $value : $this->resolver->translateText( $value, $lang, false, false, null, true ) ?? $value;
 		}
 		return $node;
 	}
@@ -186,8 +232,11 @@ final class JsonLd {
 	 */
 	private static function isOpaque( array $node ): bool {
 		$type = $node['@type'] ?? null;
-		foreach ( is_array( $type ) ? $type : array( $type ) as $one ) {
-			if ( is_string( $one ) && in_array( $one, self::OPAQUE_TYPES, true ) ) {
+		if ( is_string( $type ) ) {
+			return isset( self::OPAQUE_MAP[ $type ] );
+		}
+		foreach ( is_array( $type ) ? $type : array() as $one ) {
+			if ( is_string( $one ) && isset( self::OPAQUE_MAP[ $one ] ) ) {
 				return true;
 			}
 		}

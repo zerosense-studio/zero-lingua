@@ -151,6 +151,9 @@ final class ElementorTranslator {
 		$el_id = trim( (string) $element->get_id() );
 		if ( '' !== $el_id && isset( $this->slotted_elements[ $el_id ] ) ) {
 			$element->add_render_attribute( '_wrapper', 'data-zl-slot', $this->slotted_elements[ $el_id ] );
+			if ( is_singular() && (int) get_the_ID() !== (int) get_queried_object_id() ) {
+				$element->add_render_attribute( '_wrapper', 'data-zl-loop', '1' );
+			}
 		}
 	}
 
@@ -209,9 +212,15 @@ final class ElementorTranslator {
 			return;
 		}
 		$this->saved[ $post_id ] = $sig;
-		foreach ( $this->documents->unitsFor( $post_id ) as $hash => $unit ) {
-			$this->tm->sources()->upsertSource( $hash, $unit['skeleton'], false, Producer::ELEMENTOR );
+		$units   = $this->documents->unitsFor( $post_id );
+		$sources = $this->tm->sources();
+		$primed  = $sources->primeSourceRows( array_map( 'strval', array_keys( $units ) ) );
+		foreach ( $units as $hash => $unit ) {
+			if ( ! $sources->sourceRowHolds( (string) $hash, $unit['skeleton'], false, Producer::ELEMENTOR ) ) {
+				$sources->upsertSource( (string) $hash, $unit['skeleton'], false, Producer::ELEMENTOR );
+			}
 		}
+		$sources->unprimeSourceRows( $primed );
 	}
 
 	/**
@@ -289,6 +298,10 @@ final class ElementorTranslator {
 		if ( $post_id > 0 ) {
 			$this->primed[ $post_id ] = true;
 		}
+		$lang = $this->context->code();
+		if ( '' !== $lang && \ZeroLingua\Store\ServingPack::coversChain( $lang, false ) ) {
+			return;
+		}
 		$tree = array();
 		foreach ( $data as $node ) {
 			if ( is_array( $node ) ) {
@@ -298,7 +311,7 @@ final class ElementorTranslator {
 		$units = $this->documents->unitsInTree( $tree );
 		if ( array() !== $units ) {
 			$slots = $post_id > 0 ? $this->documents->slotsInTree( $post_id, $tree ) : array();
-			$this->tm->primer()->prime( array_keys( $units ), $this->context->code(), array(), $slots );
+			$this->tm->primer()->prime( array_keys( $units ), $lang, array(), $slots );
 		}
 	}
 
@@ -308,16 +321,18 @@ final class ElementorTranslator {
 	 * @param array<int,mixed> $nodes
 	 * @return array<int,mixed>
 	 */
-	private function translateTree( array $nodes, string $lang, int $post_id, bool $stamp ): array {
+	private function translateTree( array $nodes, string $lang, int $post_id, bool $stamp, ?bool $can_swap_media = null, ?bool $printed = null ): array {
+		$can_swap_media ??= MetaReadGate::isFrontendRead() && $this->tm->gates()->hasMedia( $lang );
+		$printed        ??= PrintedPage::active();
 		foreach ( $nodes as $i => $node ) {
 			if ( ! is_array( $node ) || Frontier::refuses( $node ) ) {
 				continue;
 			}
-			if ( is_array( $node['settings'] ?? null ) ) {
-				$node['settings'] = $this->translateNodeSettings( $node, $lang, $post_id, $stamp );
+			if ( is_array( $node['settings'] ?? null ) && array() !== $node['settings'] ) {
+				$node['settings'] = $this->translateNodeSettings( $node, $lang, $post_id, $stamp, $can_swap_media, $printed );
 			}
 			if ( is_array( $node['elements'] ?? null ) && array() !== $node['elements'] ) {
-				$node['elements'] = $this->translateTree( $node['elements'], $lang, $post_id, $stamp );
+				$node['elements'] = $this->translateTree( $node['elements'], $lang, $post_id, $stamp, $can_swap_media, $printed );
 			}
 			$nodes[ $i ] = $node;
 		}
@@ -330,12 +345,11 @@ final class ElementorTranslator {
 	 * @param array<string,mixed> $node
 	 * @return array<string,mixed>
 	 */
-	private function translateNodeSettings( array $node, string $lang, int $post_id, bool $stamp ): array {
+	private function translateNodeSettings( array $node, string $lang, int $post_id, bool $stamp, bool $can_swap_media, bool $printed ): array {
 		$settings = is_array( $node['settings'] ?? null ) ? $node['settings'] : array();
 		$widget   = is_string( $node['widgetType'] ?? null ) ? $node['widgetType'] : '';
 		$el_id    = is_string( $node['id'] ?? null ) ? trim( $node['id'] ) : '';
 		$slot     = $post_id > 0 && '' !== $el_id ? Documents::elementSlot( $post_id, $el_id ) : '';
-		$printed  = PrintedPage::active();
 		$one      = function ( string $piece ) use ( $lang, $slot, $printed ): ?string {
 			$out = $this->resolver->translateText( $piece, $lang, false, false, '' === $slot ? null : $slot );
 			if ( null === $out || ! self::servable( $piece, $out ) ) {
@@ -350,7 +364,6 @@ final class ElementorTranslator {
 			return $out;
 		};
 
-		$can_swap_media = MetaReadGate::isFrontendRead() && $this->tm->gates()->hasMedia();
 		if ( Frontier::hasAtomic( $node ) ) {
 			$swap_url   = fn( string $url ): ?string => $this->swapExternalUrl( $url, $lang );
 			$swap_image = $can_swap_media
@@ -430,11 +443,11 @@ final class ElementorTranslator {
 	 * @return array<string,mixed>
 	 */
 	private function rewriteDynamicBranch( string $widget, array $settings, callable $one ): array {
-		$media_keys = array_keys( Frontier::MEDIA[ $widget ] ?? array() );
+		$media = Frontier::MEDIA[ $widget ] ?? array();
 		if ( is_array( $settings['__dynamic__'] ?? null ) ) {
 			foreach ( $settings['__dynamic__'] as $k => $tag ) {
 				$key = (string) $k;
-				if ( is_string( $tag ) && '' !== trim( $tag ) && 'link' !== $key && ! in_array( $key, $media_keys, true ) ) {
+				if ( is_string( $tag ) && '' !== trim( $tag ) && 'link' !== $key && ! isset( $media[ $key ] ) ) {
 					$settings['__dynamic__'][ $k ] = Frontier::rewriteDynamicTag( $tag, $one );
 				}
 			}
@@ -446,7 +459,7 @@ final class ElementorTranslator {
 						$dyn = $item['__dynamic__'];
 						foreach ( $dyn as $dk => $dtag ) {
 							$dkey = (string) $dk;
-							if ( is_string( $dtag ) && '' !== trim( $dtag ) && 'link' !== $dkey && ! in_array( $k . '[].' . $dkey, $media_keys, true ) ) {
+							if ( is_string( $dtag ) && '' !== trim( $dtag ) && 'link' !== $dkey && ! isset( $media[ $k . '[].' . $dkey ] ) ) {
 								$dyn[ $dk ] = Frontier::rewriteDynamicTag( $dtag, $one );
 							}
 						}
@@ -623,7 +636,7 @@ final class ElementorTranslator {
 		}
 		$media = $this->documents->media();
 		$unit  = $this->documents->mediaUnit( $src );
-		if ( null === $unit || ! isset( $this->tm->gates()->mediaHashes()[ (string) $unit['hash'] ] ) ) {
+		if ( null === $unit || ! isset( $this->tm->gates()->mediaHashes( $lang )[ (string) $unit['hash'] ] ) ) {
 			return null;
 		}
 		$swapped = $this->resolver->translateText( $src, $lang, false, true );

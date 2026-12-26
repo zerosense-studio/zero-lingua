@@ -10,13 +10,53 @@ declare(strict_types=1);
 
 namespace ZeroLingua\Store;
 
+use ZeroLingua\Core\Persisted;
+
 final class IdAliases {
 
 	public const POST = 'p';
 	public const TERM = 't';
 
+	/** Autoloaded 0/1 flag: whether zl_id_aliases holds any rows. */
+	public const FLAG = Persisted::ID_ALIASES_ON;
+
+	/** Max rows preloadAll() loads in one read when aliases exist. */
+	public const PRELOAD_CAP = 500;
+
 	/** @var array<string,int> "kind:id" => canonical id, for this request */
 	private static array $memo = array();
+
+	/** null = preloadAll() untried, false = over cap/failed, true = whole table in $memo. */
+	private static ?bool $preloaded = null;
+
+	/** 0 = known empty, 1 = known non-empty, null = unseeded (query per id). */
+	private static function flagState(): ?int {
+		if ( ! function_exists( 'get_option' ) ) {
+			return null;
+		}
+		$flag = get_option( self::FLAG, false );
+		if ( false === $flag ) {
+			return null;
+		}
+		return ( is_numeric( $flag ) && 0 === (int) $flag ) ? 0 : 1;
+	}
+
+	/** Load the whole table once when small so catalog loops never N+1. */
+	private function preloadAll(): bool {
+		if ( null !== self::$preloaded ) {
+			return self::$preloaded;
+		}
+		global $wpdb;
+		$table = Schema::idAliases();
+		$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT kind, alias_id, canonical_id FROM {$table} LIMIT %d", self::PRELOAD_CAP + 1 ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery
+		if ( ! is_array( $rows ) || count( $rows ) > self::PRELOAD_CAP ) {
+			return self::$preloaded = false;
+		}
+		foreach ( $rows as $row ) {
+			self::$memo[ (string) $row['kind'] . ':' . (int) $row['alias_id'] ] = (int) $row['canonical_id'];
+		}
+		return self::$preloaded = true;
+	}
 
 	/** The storage code of a public kind name (`post`, `term`), or null for anything else. */
 	public static function kind( string $name ): ?string {
@@ -34,13 +74,21 @@ final class IdAliases {
 		if ( $id <= 0 || ! self::valid( $kind ) || ! Schema::has( Schema::ID_ALIASES_SINCE ) ) {
 			return $id;
 		}
-		$key = $kind . ':' . $id;
-		if ( ! array_key_exists( $key, self::$memo ) ) {
-			global $wpdb;
-			$table             = Schema::idAliases();
-			$found             = $wpdb->get_var( $wpdb->prepare( "SELECT canonical_id FROM {$table} WHERE kind = %s AND alias_id = %d", $kind, $id ) );
-			self::$memo[ $key ] = null === $found ? $id : (int) $found;
+		$flag = self::flagState();
+		if ( 0 === $flag ) {
+			return $id;
 		}
+		$key = $kind . ':' . $id;
+		if ( array_key_exists( $key, self::$memo ) ) {
+			return self::$memo[ $key ];
+		}
+		if ( 1 === $flag && $this->preloadAll() ) {
+			return self::$memo[ $key ] ?? $id;
+		}
+		global $wpdb;
+		$table              = Schema::idAliases();
+		$found              = $wpdb->get_var( $wpdb->prepare( "SELECT canonical_id FROM {$table} WHERE kind = %s AND alias_id = %d", $kind, $id ) );
+		self::$memo[ $key ] = null === $found ? $id : (int) $found;
 		return self::$memo[ $key ];
 	}
 
@@ -51,7 +99,7 @@ final class IdAliases {
 	 * @param int[] $ids
 	 */
 	public function prime( string $kind, array $ids ): void {
-		if ( ! self::valid( $kind ) || ! Schema::has( Schema::ID_ALIASES_SINCE ) ) {
+		if ( ! self::valid( $kind ) || ! Schema::has( Schema::ID_ALIASES_SINCE ) || 0 === self::flagState() || true === self::$preloaded ) {
 			return;
 		}
 		$need = array();
@@ -78,7 +126,7 @@ final class IdAliases {
 
 	/** The language $alias was a copy in: '' when none was recorded, or it stands for nothing. */
 	public function lang( string $kind, int $alias ): string {
-		if ( $alias <= 0 || ! self::valid( $kind ) || ! Schema::has( Schema::ID_ALIASES_SINCE ) ) {
+		if ( $alias <= 0 || ! self::valid( $kind ) || ! Schema::has( Schema::ID_ALIASES_SINCE ) || 0 === self::flagState() ) {
 			return '';
 		}
 		global $wpdb;
@@ -96,8 +144,8 @@ final class IdAliases {
 		if ( ! self::valid( $kind ) || $alias <= 0 || $canonical <= 0 || ! Schema::has( Schema::ID_ALIASES_SINCE ) ) {
 			return false;
 		}
-		self::$memo = array();
-		$canonical  = $this->canonical( $kind, $canonical );
+		self::flush();
+		$canonical = $this->canonical( $kind, $canonical );
 		if ( $canonical === $alias ) {
 			return false;
 		}
@@ -117,7 +165,10 @@ final class IdAliases {
 				substr( $origin, 0, 20 )
 			)
 		);
-		self::$memo = array();
+		self::flush();
+		if ( 0 === self::flagState() && function_exists( 'update_option' ) ) {
+			update_option( self::FLAG, 1, true );
+		}
 		return true;
 	}
 
@@ -129,7 +180,10 @@ final class IdAliases {
 		global $wpdb;
 		$table = Schema::idAliases();
 		$wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE kind = %s AND alias_id = %d", $kind, $alias ) );
-		self::$memo = array();
+		self::flush();
+		if ( 1 === self::flagState() && function_exists( 'update_option' ) && null === $wpdb->get_var( "SELECT 1 FROM {$table} LIMIT 1" ) ) { // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery
+			update_option( self::FLAG, 0, true );
+		}
 	}
 
 	/**
@@ -149,7 +203,15 @@ final class IdAliases {
 
 	/** Drop the request memo (tests, and a writer that changed the table another way). */
 	public static function flush(): void {
-		self::$memo = array();
+		self::$memo      = array();
+		self::$preloaded = null;
+	}
+
+	/** Seed the autoloaded presence flag once on upgraded installs (Core\Upgrader). */
+	public static function seedFlag(): void {
+		global $wpdb;
+		$has = Schema::has( Schema::ID_ALIASES_SINCE ) && null !== $wpdb->get_var( 'SELECT 1 FROM ' . Schema::idAliases() . ' LIMIT 1' ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery
+		add_option( self::FLAG, $has ? 1 : 0, '', true );
 	}
 
 	private static function valid( string $kind ): bool {

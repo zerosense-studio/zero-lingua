@@ -12,8 +12,12 @@ namespace ZeroLingua\Routing;
 
 use ZeroLingua\Core\Hooks;
 use ZeroLingua\Core\Persisted;
+use ZeroLingua\Core\Retry;
 use ZeroLingua\Core\WpmlCompat;
 use ZeroLingua\Lang\Registry;
+use ZeroLingua\Seo\OriginalOnly;
+use ZeroLingua\Store\MemoryState;
+use ZeroLingua\Store\PostAbsent;
 use ZeroLingua\Store\TermRoutes;
 use ZeroLingua\Store\TranslationMemory;
 use ZeroLingua\Translate\Extractor;
@@ -39,9 +43,35 @@ final class TermRoutesCollector {
 		add_action( 'created_term', array( $this, 'onSaveTerm' ), PHP_INT_MAX );
 		add_action( 'edited_term', array( $this, 'onEditTerm' ), PHP_INT_MAX );
 		add_action( 'delete_term', array( $this, 'onDeleteTerm' ) );
+		add_action( 'edit_terms', array( $this, 'onBefore' ), 10, 2 );
+		add_action( 'create_term', fn( $id, $tt_id, $taxonomy ) => $this->onBefore( $id, $taxonomy ), 1, 3 );
 		// Translations changed → rebuild exactly the terms whose NAME hash is in
 		// the purge set (runs once per request, on shutdown, off the response path).
 		add_action( 'zero_lingua/translation_purge', array( $this, 'onTranslationsChanged' ), 10, 2 );
+		add_action(
+			Persisted::RETRY,
+			function (): void {
+				Retry::run(
+					Retry::TERM,
+					function ( array $ids ): void {
+						array_map( array( $this, 'onEditTerm' ), $ids );
+						Hooks::action( 'zero_lingua/routes_changed' ); // no save goes with it, so nothing else tells the page caches
+					}
+				);
+				Retry::run(
+					Retry::TERMS,
+					function (): void {
+						$since = MemoryState::failures();
+						Retry::open( Retry::ALL ); // a process that dies in here owes them all the same
+						$this->rebuildAll();
+						if ( MemoryState::failures() === $since || ! Retry::later( Retry::TERMS, '' ) ) {
+							Retry::later( Retry::ALL, '' ); // the posts', once these are in: a path may carry a category's
+						}
+					}
+				);
+			},
+			9 // before the posts', whose paths may carry a category's
+		);
 		// Language added / removed / went live → keep the rows in step.
 		add_action( 'zero_lingua/languages_changed', array( $this, 'onLanguagesChanged' ) );
 	}
@@ -58,9 +88,25 @@ final class TermRoutesCollector {
 		return $term instanceof \WP_Term ? $term : null;
 	}
 
+	/**
+	 * A term about to change, noted before it does (Retry::open()).
+	 *
+	 * @param mixed $term_id
+	 * @param mixed $taxonomy
+	 */
+	public function onBefore( $term_id, $taxonomy ): void {
+		if ( is_numeric( $term_id ) && is_string( $taxonomy ) && self::isPublicTaxonomy( $taxonomy ) ) {
+			Retry::open( Retry::TERM, (string) (int) $term_id );
+		}
+	}
+
 	/** @param int|mixed $term_id */
 	public function onSaveTerm( $term_id ): void {
-		$term = self::stored( is_numeric( $term_id ) ? (int) $term_id : 0 );
+		$since = MemoryState::failures();
+		$term  = self::stored( is_numeric( $term_id ) ? (int) $term_id : 0 );
+		if ( null === $term && is_numeric( $term_id ) ) {
+			Retry::held( Retry::TERM, (int) $term_id, $since );
+		}
 		if ( ! $term instanceof \WP_Term || ! self::isPublicTaxonomy( $term->taxonomy ) ) {
 			return;
 		}
@@ -88,6 +134,10 @@ final class TermRoutesCollector {
 			// Only a term that ARRIVES at a path asks who holds it, so one that moved nothing
 			// stays one read. A pair an older build left on one path stays as the Router serves it.
 			$slug = $was === $path ? $derived : RoutesCollector::freeSlug( $derived, fn( string $s ): bool => $this->taken( $term, $code, $this->fullPathFor( $term, $code, $s ), $was ) );
+			if ( Retry::held( Retry::TERM, $term->term_id, $since ) ) { // as RoutesCollector::derive(): it keeps the address it has
+				wp_cache_delete( $term->term_id, 'term_meta' );
+				return;
+			}
 			if ( $slug !== $derived ) {
 				$path = $this->fullPathFor( $term, $code, $slug );
 				if ( null !== $this->suffixed ) {
@@ -103,8 +153,12 @@ final class TermRoutesCollector {
 			if ( null !== $was ) {
 				$this->routes->retire( $code, $was, $term->term_id );
 			}
+			if ( Retry::held( Retry::TERM, $term->term_id, $since ) ) {
+				return;
+			}
 			$this->routes->upsert( $term->term_id, $code, $slug, $path );
 		}
+		Retry::held( Retry::TERM, $term->term_id, $since );
 	}
 
 	/**
@@ -118,6 +172,7 @@ final class TermRoutesCollector {
 		$this->onSaveTerm( $id );
 		$term = self::stored( $id );
 		if ( $term instanceof \WP_Term && is_taxonomy_hierarchical( $term->taxonomy ) ) {
+			$since    = MemoryState::failures();
 			$children = get_terms(
 				array(
 					'taxonomy'   => $term->taxonomy,
@@ -126,6 +181,7 @@ final class TermRoutesCollector {
 					'fields'     => 'ids',
 				)
 			);
+			Retry::held( Retry::TERM, $id, $since );
 			foreach ( is_array( $children ) ? $children : array() as $child_id ) {
 				$this->onSaveTerm( (int) $child_id );
 			}
@@ -154,6 +210,7 @@ final class TermRoutesCollector {
 		if ( empty( $hashes ) ) {
 			return;
 		}
+		$since    = MemoryState::failures();
 		$term_ids = get_terms(
 			array(
 				'taxonomy'   => self::publicTaxonomies(),
@@ -181,6 +238,9 @@ final class TermRoutesCollector {
 				'meta_query' => array( array( 'key' => self::NAME_HASH_META, 'compare' => 'NOT EXISTS' ) ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- bounded by the names saved this request
 			)
 		);
+		if ( MemoryState::failures() !== $since ) {
+			array_map( static fn( string $hash ): bool => Retry::later( Retry::HASH, $hash ), $hashes );
+		}
 		foreach ( array_merge( is_array( $term_ids ) ? $term_ids : array(), is_array( $unstamped ) ? $unstamped : array() ) as $tid ) {
 			$this->onEditTerm( (int) $tid );
 		}
@@ -251,6 +311,10 @@ final class TermRoutesCollector {
 		$this->suffixed = $suffixed;
 		do {
 			$ids = array() === $taxonomies ? array() : $wpdb->get_col( $wpdb->prepare( "SELECT DISTINCT term_id FROM {$wpdb->term_taxonomy} WHERE taxonomy IN (" . implode( ',', array_fill( 0, count( $taxonomies ), '%s' ) ) . ') AND term_id > %d ORDER BY term_id LIMIT 50', ...array_merge( $taxonomies, array( (int) $state['after'] ) ) ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- core's table, placeholders built here
+			if ( array() !== $taxonomies && MemoryState::readFailed() ) { // no list is not the end of the list
+				$this->suffixed = null;
+				return false;
+			}
 			foreach ( $ids as $tid ) {
 				$this->onSaveTerm( (int) $tid );
 				$state['after'] = (int) $tid;
@@ -280,20 +344,25 @@ final class TermRoutesCollector {
 	 * name > source slug. Same derivation chain as posts (title → slug).
 	 */
 	public function slugFor( \WP_Term $term, string $lang ): string {
+		$since     = MemoryState::failures();
 		$overrides = get_term_meta( $term->term_id, self::OVERRIDES_META, true );
-		$override  = is_array( $overrides ) ? (string) ( $overrides[ $lang ] ?? '' ) : '';
+		if ( MemoryState::failures() !== $since ) {
+			wp_cache_delete( $term->term_id, 'term_meta' ); // core keeps a failed read as «no meta»
+		}
+		$override = is_array( $overrides ) ? (string) ( $overrides[ $lang ] ?? '' ) : '';
 		if ( '' !== $override ) {
 			return $override;
 		}
-		return $this->translatedSlug( (string) $term->name, $lang ) ?? (string) $term->slug;
+		return $this->translatedSlug( (string) $term->name, $lang, PostAbsent::TERM, $term->term_id ) ?? (string) $term->slug;
 	}
 
 	/**
 	 * The slug the served translation of $text gives in $lang — slugFor() without the
-	 * override; null when there is none. The panel's placeholder for a post's title too.
+	 * override; null when there is none, or when it stays in the original ($kind, $id: PostAbsent's).
+	 * The panel's placeholder for a post's title too.
 	 */
-	public function translatedSlug( string $text, string $lang ): ?string {
-		$unit = $this->extractor->unit( $text );
+	public function translatedSlug( string $text, string $lang, string $kind, int $id ): ?string {
+		$unit = OriginalOnly::covers( $kind, $id ) ? null : $this->extractor->unit( $text );
 		// served() = approved AND not locked: a locked name falls through to the source
 		// slug like an untranslated one. Uncached on purpose: slugFor() is a WRITE path,
 		// and a miss memoized earlier in the request would bake the source slug in.
@@ -314,7 +383,7 @@ final class TermRoutesCollector {
 		$units = array();
 		foreach ( $terms as $term ) {
 			if ( $term instanceof \WP_Term ) {
-				$units[ (int) $term->term_id ] = $this->extractor->unit( (string) $term->name );
+				$units[ (int) $term->term_id ] = OriginalOnly::covers( PostAbsent::TERM, $term->term_id ) ? null : $this->extractor->unit( (string) $term->name );
 			}
 		}
 		$served = $this->tm->reader()->servedMany( array_map( static fn( array $u ): string => (string) $u['hash'], array_filter( $units ) ), $langs );

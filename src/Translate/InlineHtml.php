@@ -24,7 +24,10 @@ final class InlineHtml {
 	 * that class is the seam's, not this rail's); a void tag in a source is not
 	 * paired, so omitting or keeping it is judged on its own.
 	 */
-	private const VOID = array( 'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr' );
+	private const VOID = array(
+		'area' => true, 'base' => true, 'br' => true, 'col' => true, 'embed' => true, 'hr' => true,
+		'img' => true, 'input' => true, 'link' => true, 'meta' => true, 'source' => true, 'track' => true, 'wbr' => true,
+	);
 
 	/**
 	 * The inline elements whose attributes are not part of a unit's identity (identityForm(),
@@ -113,7 +116,7 @@ final class InlineHtml {
 				continue;
 			}
 			if ( ! $closing ) {
-				if ( ! in_array( $name, self::VOID, true ) && ! str_ends_with( (string) $hit[0], '/>' ) ) {
+				if ( ! isset( self::VOID[ $name ] ) && ! str_ends_with( (string) $hit[0], '/>' ) ) {
 					$open[] = array( $i, $name );
 				}
 				continue;
@@ -122,7 +125,9 @@ final class InlineHtml {
 			for ( $k = count( $open ) - 1; $k >= 0; $k-- ) {
 				if ( $open[ $k ][1] === $name ) {
 					$closed[ $open[ $k ][0] ] = true;
-					array_splice( $open, $k );
+					while ( count( $open ) > $k ) {
+						array_pop( $open );
+					}
 					break;
 				}
 			}
@@ -140,10 +145,14 @@ final class InlineHtml {
 
 	/** One tag's identity form (identityForm()): its bare name and its own ending, or its bytes. */
 	private static function identityTag( string $tag, bool $closed ): string {
-		if ( 1 !== preg_match( self::IDENTITY_OPENER_RE, $tag, $m ) || ! isset( self::IDENTITY_INLINE[ strtolower( $m['name'] ) ] ) ) {
+		if ( false === strpbrk( $tag, " \t\n\r\f" ) || 1 !== preg_match( self::IDENTITY_OPENER_RE, $tag, $m ) ) {
 			return $tag;
 		}
-		if ( in_array( strtolower( $m['name'] ), self::VOID, true ) || str_ends_with( $tag, '/>' ) ) {
+		$lower = strtolower( $m['name'] );
+		if ( ! isset( self::IDENTITY_INLINE[ $lower ] ) ) {
+			return $tag;
+		}
+		if ( isset( self::VOID[ $lower ] ) || str_ends_with( $tag, '/>' ) ) {
 			preg_match_all( self::IDENTITY_ATTRIBUTE_RE, $m['attrs'], $attributes );
 			foreach ( $attributes[1] as $value ) {
 				if ( '' === $value ) {
@@ -161,7 +170,7 @@ final class InlineHtml {
 	 * majority of rows are prose and must not pay for this rail in any way.
 	 */
 	public static function hasTags( string $html ): bool {
-		return 1 === preg_match( self::TAG_RE, $html );
+		return str_contains( $html, '<' ) && 1 === preg_match( self::TAG_RE, $html );
 	}
 
 	/**
@@ -171,6 +180,9 @@ final class InlineHtml {
 	 * @return string[]
 	 */
 	public static function tags( string $html ): array {
+		if ( ! str_contains( $html, '<' ) ) {
+			return array();
+		}
 		preg_match_all( self::TAG_RE, $html, $m );
 		return array_map( array( self::class, 'normalise' ), $m[0] );
 	}
@@ -197,7 +209,7 @@ final class InlineHtml {
 			return array();
 		}
 		$rest = (string) preg_replace( self::TAG_RE, '', $html );
-		return preg_match_all( '/<[a-z\/!?][^>]*>?/i', $rest, $m ) ? $m[0] : array();
+		return str_contains( $rest, '<' ) && preg_match_all( '/<[a-z\/!?][^>]*>?/i', $rest, $m ) ? $m[0] : array();
 	}
 
 	/** Whether $html carries markup outside TAG_RE (HTML5 slash/unspaced-attribute or comment forms). */
@@ -226,6 +238,10 @@ final class InlineHtml {
 		}
 		if ( self::reordered( $want, $have, $subset ) ) {
 			return true;
+		}
+		$free = $subset ? self::layoutApart( $source, $text ) : null; // a machine keeps the source's layout
+		if ( null !== $free ) {
+			return self::structureSurvives( $free[0], $free[1], true );
 		}
 		// The source's style wrapper (wrapper()) may be absent or whole; its style never changes.
 		$wrap = self::wrapper( $source );
@@ -283,7 +299,7 @@ final class InlineHtml {
 				break;
 			}
 			++$at;
-			if ( '' === $name || in_array( $name, self::VOID, true ) || str_ends_with( $tag, '/>' ) ) {
+			if ( '' === $name || isset( self::VOID[ $name ] ) || str_ends_with( $tag, '/>' ) ) {
 				$nodes[] = array( $tag );
 				continue;
 			}
@@ -304,10 +320,11 @@ final class InlineHtml {
 	 * @return string[]
 	 */
 	public static function tagNames( string $html ): array {
-		return array_map(
-			static fn( string $tag ): string => (string) preg_replace( '/^<(\/?[a-z][a-z0-9]*).*$/s', '<$1>', $tag ),
-			self::tags( $html )
-		);
+		if ( ! str_contains( $html, '<' ) ) {
+			return array();
+		}
+		preg_match_all( self::TAG_RE, $html, $m );
+		return self::tagNamesOf( $m[0] );
 	}
 
 	/**
@@ -326,6 +343,10 @@ final class InlineHtml {
 		if ( self::isBalancedSubsequence( $want, $have ) || self::reordered( $want, $have, true ) ) {
 			return true;
 		}
+		$free = self::layoutApart( $source, $text );
+		if ( null !== $free ) {
+			return self::namesSurvive( $free[0], $free[1] );
+		}
 		$wrap = self::wrapper( $source ); // served in one span where the source has two (withSourceTags())
 		$worn = null === $wrap ? null : self::wrapper( $text );
 		return null !== $wrap && null !== $worn && self::namesSurvive( $wrap[1], $worn[1] );
@@ -339,17 +360,107 @@ final class InlineHtml {
 	 * @param int[]|null $openers out: translation opener position (0-based) => source opener (1-based)
 	 */
 	public static function withSourceTags( string $source, string $translation, ?array $order = null, ?array &$openers = null ): ?string {
+		$dressed = self::dress( $source, $translation, $order, $openers );
+		$free    = null === $dressed ? self::layoutApart( $source, $translation ) : null;
+		if ( null === $free ) {
+			return $dressed;
+		}
+		// Its own layout: the rest is dressed without it, and it goes back where it was.
+		$held    = array();
+		$marked  = (string) preg_replace_callback( $free[2], static function ( array $m ) use ( &$held ): string {
+			$held[] = $m[0];
+			return "\x02" . ( count( $held ) - 1 ) . "\x03";
+		}, $translation );
+		$inner   = null;
+		$dressed = self::dress( $free[0], $marked, self::parseOrder( self::markOrder( $free[0], $free[1] ) ), $inner );
+		if ( null === $dressed ) {
+			return null;
+		}
+		$dressed = (string) preg_replace_callback( '/\x02(\d+)\x03/', static fn( array $m ): string => $held[ (int) $m[1] ] ?? '', $dressed );
+		$openers = self::openersWithLayout( $source, $dressed, $inner ?? array(), $free[2] );
+		return $dressed;
+	}
+
+	/** The tags that only lay a text out, bare (no attribute, nothing to follow or run): breaks, blocks, stress. */
+	private const LAYOUT_BR     = 'br\s*/?';
+	private const LAYOUT_BLOCK  = '(?:hr\s*/?|/?(?:p|ul|ol|li|blockquote|h[2-6]))';
+	private const LAYOUT_STRESS = '/?(?:strong|b|em|i|u|s|sub|sup)';
+
+	/**
+	 * THE LAYOUT OF A WHOLE FIELD IS THE TRANSLATOR'S (L28258). A source in bare `<p>` may be translated in other
+	 * blocks, one of several paragraphs with other stress too; one with `<br>` only, with other breaks. Both without
+	 * that layout and what took it off, or null: none of it applies, the translation's does not nest, or it adds
+	 * anything else.
+	 *
+	 * @return array{0:string,1:string,2:non-empty-string}|null
+	 */
+	private static function layoutApart( string $source, string $text ): ?array {
+		$paragraphs = preg_match_all( '#<p>#i', $source );
+		if ( ! $paragraphs && 1 !== preg_match( '#<br\s*/?>#i', $source ) ) {
+			return null;
+		}
+		$blocks = static fn( string $html ): string => trim( (string) preg_replace( '#<(p|ul|ol|blockquote|h[2-6])>.*?</\1>|<hr\s*/?>#is', '', $html ) );
+		if ( null === self::canonical( self::tagNames( $text ) )
+			|| ( $paragraphs && '' === $blocks( $source ) && '' !== $blocks( $text ) )
+			|| 1 === preg_match( '#<p>(?:(?!</p>).)*<(?:p|ul|ol|li|blockquote|h[2-6]|hr)\b#is', $text ) ) {
+			return null; // left open or crossed, words outside the blocks, or a block inside a paragraph
+		}
+		$re   = '#<(?:' . self::LAYOUT_BR . ( $paragraphs ? '|' . self::LAYOUT_BLOCK : '' ) . ( $paragraphs > 1 ? '|' . self::LAYOUT_STRESS : '' ) . ')>#i';
+		$bare = array( (string) preg_replace( $re, '', $source ), (string) preg_replace( $re, '', $text ) );
+		return array( $source, $text ) === $bare || ( ! self::hasTags( $bare[0] ) && ( self::hasTags( $bare[1] ) || self::hasStrayMarkup( $bare[1] ) ) ) ? null : array( $bare[0], $bare[1], $re );
+	}
+
+	/**
+	 * withSourceTags()'s map for a translation with a layout of its own: each of its openers => a source opener
+	 * (1-based), a layout tag to the source's last of its name.
+	 *
+	 * @param int[] $inner  the map of what is not layout, against the source without its own
+	 * @param non-empty-string $layout what was taken off
+	 * @return int[]
+	 */
+	private static function openersWithLayout( string $source, string $dressed, array $inner, string $layout ): array {
+		$openers = static function ( string $html ): array {
+			preg_match_all( self::TAG_RE, $html, $m );
+			return array_values( array_filter( $m[0], static fn( string $t ): bool => ! str_starts_with( $t, '</' ) ) );
+		};
+		$rest = array();
+		$last = array();
+		foreach ( $openers( $source ) as $i => $tag ) {
+			if ( 1 === preg_match( $layout, $tag ) ) {
+				$last[ self::nameOf( $tag )[1] ] = $i + 1;
+			} else {
+				$rest[] = $i + 1;
+			}
+		}
+		$out = array();
+		$at  = 0;
+		foreach ( $openers( $dressed ) as $tag ) {
+			$out[] = 1 === preg_match( $layout, $tag ) ? ( $last[ self::nameOf( $tag )[1] ] ?? 0 ) : ( $rest[ ( $inner[ $at++ ] ?? 1 ) - 1 ] ?? 1 );
+		}
+		return $out;
+	}
+
+	/**
+	 * withSourceTags() for one structure.
+	 *
+	 * @param int[]|null $order
+	 * @param int[]|null $openers
+	 */
+	private static function dress( string $source, string $translation, ?array $order, ?array &$openers ): ?string {
 		$openers = null;
-		if ( ! self::hasTags( $source ) ) {
+		if ( ! str_contains( $source, '<' ) || ! preg_match_all( self::TAG_RE, $source, $src ) ) {
 			return $translation;
 		}
-		preg_match_all( self::TAG_RE, $source, $src );
-		preg_match_all( self::TAG_RE, $translation, $got, PREG_OFFSET_CAPTURE );
 		$source_tags = $src[0];
-		$have        = array_map( static fn( array $hit ): string => (string) $hit[0], $got[0] );
-		$src_open    = self::openerPositions( $source_tags );
-		$tr_open     = self::openerPositions( $have );
-		$in_order    = self::tagNames( $source ) === self::tagNames( $translation );
+		$have        = array();
+		$got         = array( array() );
+		if ( str_contains( $translation, '<' ) ) {
+			preg_match_all( self::TAG_RE, $translation, $got, PREG_OFFSET_CAPTURE );
+			$have = array_map( static fn( array $hit ): string => (string) $hit[0], $got[0] );
+		}
+		$src_open = self::openerPositions( $source_tags );
+		$tr_open  = self::openerPositions( $have );
+		$in_order = self::tagNamesOf( $source_tags ) === self::tagNamesOf( $have );
 
 		if ( null !== $order ) {
 			$map = self::orderFits( $order, $source_tags, $have ) ? array_values( $order ) : null; // Rule 2.
@@ -777,6 +888,19 @@ final class InlineHtml {
 
 	/**
 	 * @param string[] $tags
+	 * @return string[]
+	 */
+	private static function tagNamesOf( array $tags ): array {
+		$out = array();
+		foreach ( $tags as $tag ) {
+			[ $closing, $name ] = self::nameOf( $tag );
+			$out[]              = $closing ? '</' . $name . '>' : '<' . $name . '>';
+		}
+		return $out;
+	}
+
+	/**
+	 * @param string[] $tags
 	 * @return int[] the positions of the opening (and void) tags
 	 */
 	private static function openerPositions( array $tags ): array {
@@ -830,6 +954,9 @@ final class InlineHtml {
 	 * @param string[] $have the translation's, spelled the same way
 	 */
 	private static function isBalancedSubsequence( array $want, array $have ): bool {
+		if ( $want === $have ) {
+			return true;
+		}
 		$matched = array();
 		$at      = array(); // $have index => the $want index it took
 		$cursor  = 0;
@@ -871,7 +998,7 @@ final class InlineHtml {
 		$open  = array();
 		foreach ( $tags as $i => $tag ) {
 			[ $closing, $name ] = self::nameOf( $tag );
-			if ( '' === $name || in_array( $name, self::VOID, true ) || str_ends_with( $tag, '/>' ) ) {
+			if ( '' === $name || isset( self::VOID[ $name ] ) || str_ends_with( $tag, '/>' ) ) {
 				continue;
 			}
 			if ( ! $closing ) {
@@ -884,7 +1011,9 @@ final class InlineHtml {
 				if ( $open[ $k ][1] === $name ) {
 					$pairs[ $open[ $k ][0] ] = $i;
 					$pairs[ $i ]             = $open[ $k ][0];
-					array_splice( $open, $k );
+					while ( count( $open ) > $k ) {
+						array_pop( $open );
+					}
 					break;
 				}
 			}
@@ -894,10 +1023,16 @@ final class InlineHtml {
 
 	/** @return array{0:bool,1:string} [is a closer, lower-cased name] */
 	private static function nameOf( string $tag ): array {
-		if ( 1 !== preg_match( '/^<(\/?)([a-zA-Z][a-zA-Z0-9]*)/', $tag, $m ) ) {
+		if ( '' === $tag || '<' !== $tag[0] ) {
 			return array( false, '' );
 		}
-		return array( '' !== $m[1], strtolower( $m[2] ) );
+		$closing = isset( $tag[1] ) && '/' === $tag[1];
+		$start   = $closing ? 2 : 1;
+		if ( ! isset( $tag[ $start ] ) || ! ctype_alpha( $tag[ $start ] ) ) {
+			return array( false, '' );
+		}
+		$len = strspn( $tag, 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789', $start );
+		return array( $closing, strtolower( substr( $tag, $start, $len ) ) );
 	}
 
 	/**

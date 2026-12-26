@@ -23,6 +23,7 @@ use ZeroLingua\Routing\TermRoutesCollector;
 use ZeroLingua\Routing\UrlBases;
 use ZeroLingua\Security\Authz;
 use ZeroLingua\Seo\SeoPlugin;
+use ZeroLingua\Store\PostAbsent;
 use ZeroLingua\Store\Producer;
 use ZeroLingua\Store\Routes;
 use ZeroLingua\Store\TermRoutes;
@@ -151,8 +152,9 @@ final class PanelItemRoutes {
 			}
 		}
 		$stamp       = get_post_meta( $post_id, \ZeroLingua\Frontend\DynamicFields::HASHES_META, true );
+		$in_fields   = MetaStrings::slots( $meta, $this->extractor );
 		$stamped_map = array_intersect_key(
-			MetaStrings::slots( $meta, $this->extractor ),
+			$in_fields,
 			array_flip( array_map( 'strval', is_array( $stamp ) ? $stamp : array() ) )
 		);
 		$slotmap     = self::withoutSeoKeys( $stamped_map );
@@ -160,6 +162,7 @@ final class PanelItemRoutes {
 			$fields                = count( $slotmap[ (string) $h ] ?? array() );
 			$places[ (string) $h ] = $fields + ( $fields < count( $paths ) ? 1 : 0 );
 		}
+		$fielded      = $slotmap;
 		$builder_body = false;
 		$add_slots    = static function ( array $more ) use ( &$slotmap, &$places ): void {
 			foreach ( $more as $h => $paths ) {
@@ -201,6 +204,17 @@ final class PanelItemRoutes {
 					$add_slots( array( (string) $eu['hash'] => array( 'post:' . $post_id . ':excerpt' ) ) );
 					$slotmap[ (string) $eu['hash'] ][] = 'post:' . $post_id;
 				}
+			}
+		}
+		// The post's own words for a field's text, the same in every builder: a field a builder's door stamped, or one
+		// the finished page printed (Elementor, an ACF block) that is nothing else of the post, or has such words already.
+		$field  = \ZeroLingua\Store\ServingReader::fieldSlot( $post_id );
+		$fields = array_keys( self::withoutSeoKeys( array_intersect_key( $in_fields, $owns ) ) );
+		$worded = array_filter( $fields, fn( $h ): bool => isset( $slotmap[ $h ] ) && ! isset( $fielded[ $h ] ) && '' !== $this->tm->gates()->slotContextFor( (string) $h, $field ) );
+		$worded = array() === $worded ? array() : $this->tm->rows()->slotRowsFor( array_fill_keys( $worded, array( $field ) ) );
+		foreach ( $fields as $h ) {
+			if ( isset( $fielded[ $h ] ) || ! isset( $slotmap[ $h ] ) || isset( $worded[ $h ] ) ) {
+				$slotmap[ (string) $h ][] = $field;
 			}
 		}
 		foreach ( $slotmap as $h => $paths ) {
@@ -404,17 +418,17 @@ final class PanelItemRoutes {
 			}
 		}
 		$all_hashes = array_values( $all_hashes );
-		$sources   = $this->tm->rows()->sourcesForHashes( $all_hashes );
 		$flags     = $this->tm->ownership()->sourceFlagsAmong( $all_hashes );
+		$sources   = $flags['sources'];
 		$seen      = $flags['seen'];
 		$site_wide = $flags['siteWide'];
 		$term_ids  = array() !== $flags['terms'] ? $this->tm->ownership()->termIdsByHashes( $flags['terms'] ) : array();
-		$locked     = array_flip( $this->tm->sources()->lockedAmong( $all_hashes, '' ) );
-		$written    = $this->tm->sources()->writtenAmong( $all_hashes, '', false );
-		$all_tr     = $this->rows->translationsInOrder( $all_hashes, $sources );
-		$all_prev   = $this->rows->previousInOrder( $all_hashes, $sources );
-		$all_meta   = Writers::named( $this->tm->rows()->translationMetaForHashes( $all_hashes ) );
-		$set_aside  = $this->tm->setAside()->setAsideFor( $all_hashes );
+		$locked    = $flags['locked'];
+		$written   = $this->tm->sources()->writtenAmong( $all_hashes, '', false );
+		[ $all_tr, $raw_meta ] = $this->rows->translationsAndMeta( $all_hashes, $sources );
+		$all_prev  = $this->rows->previousInOrder( $all_hashes, $sources );
+		$all_meta  = Writers::named( $raw_meta );
+		$set_aside = $this->tm->setAside()->setAsideFor( $all_hashes );
 		$this->authz->primeApproval( $all_hashes );
 
 		$slotted = array();
@@ -489,6 +503,7 @@ final class PanelItemRoutes {
 					continue;
 				}
 				$verdict = $this->extractor->verdict( (string) $sources[ $hash ] );
+				$kept    = ! Extractor::isUrlOverrideCandidate( (string) $sources[ $hash ] ) && $this->tm->reader()->keptInOriginal( $kind . ':' . $pid, (string) $hash ); // no translation is served here; a link's address or an image, yes
 				$row     = array(
 					'hash'         => $hash,
 					'source'       => $sources[ $hash ],
@@ -503,12 +518,15 @@ final class PanelItemRoutes {
 					'from'         => $listed[ $hash ] ?? null,
 					'figure'       => Extractor::FIGURE === $verdict,
 					'inline'       => $this->rows->inlineShape( (string) $sources[ $hash ], ! isset( $seen[ $hash ] ) ),
-					'locked'       => isset( $locked[ $hash ] ),
+					'locked'       => $kept || isset( $locked[ $hash ] ),
+					'kept'         => $kept ? array( 'locked' => isset( $locked[ $hash ] ), 'lockable' => $this->authz->canApproveHash( $hash ) ) : null, // what it is in any other page
 					'written'      => $written[ $hash ] ?? '',
-					'lockable'     => $this->authz->canApproveHash( $hash ),
+					'lockable'     => ! $kept && $this->authz->canApproveHash( $hash ),
 					'seen'         => isset( $seen[ $hash ] ),
 					'excerpt'      => 'post' === $kind && $hash === $gen_exc,
 					'attrOf'       => $owners[ $hash ] ?? null,
+					// …and whether the body says it: -1 where the title or the excerpt does too, for unmarked on the page it may be either.
+					'inBody'       => empty( $body_occ[ $hash ] ) ? 0 : ( array_intersect( array( 'post:' . $pid . ':title', 'post:' . $pid . ':excerpt' ), $slotmap[ $hash ] ?? array() ) ? -1 : 1 ),
 				);
 				if ( ! empty( $term_ids[ $hash ] ) ) {
 					$row['termIds'] = array_slice( $term_ids[ $hash ], 0, 12 );
@@ -554,6 +572,10 @@ final class PanelItemRoutes {
 								if ( ( $body_occ[ $hash ] ?? 0 ) < 2 && ! $same_field && $other_n < 1 ) {
 									continue;
 								}
+							} elseif ( str_ends_with( $path, ':field' ) ) { // on this page alone, the field's own path says it already
+								if ( $other_n < 1 || isset( $roles[ $hash ] ) ) {
+									continue;
+								}
 							} elseif ( 1 === preg_match( '/^post:\d+:(?:title|excerpt)$/', $path ) ) {
 								if ( ( ( $body_occ[ $hash ] ?? 0 ) < 1 && $other_n < 1 ) || isset( $roles[ $hash ] ) ) {
 									continue;
@@ -566,7 +588,7 @@ final class PanelItemRoutes {
 						$shared_n = (int) ( $ext[ $hash ]['total'] ?? max( 2, $local_n ) );
 					} else {
 						$shared_n = ( $is_placed && $other_n > 0 ) ? (int) ( $ext[ $hash ]['total'] ?? max( 2, $local_n + $other_n ) ) : $local_n;
-						if ( $shared_n < 2 && ( ! $is_placed || array() === $own ) && ! $every ) {
+						if ( $shared_n < 2 && array() === $own && ! $every ) {
 							continue;
 						}
 					}
@@ -589,10 +611,12 @@ final class PanelItemRoutes {
 						'slot'         => $path,
 						'source'       => $sources[ $hash ],
 						'translations' => $effective,
+						'from'         => $row['from'],
 						'meta'         => $effective_meta,
 						'machine'      => $row['machine'],
 						'figure'       => $row['figure'],
 						'locked'       => $row['locked'],
+						'kept'         => $row['kept'],
 						'written'      => $row['written'],
 						'lockable'     => $row['lockable'],
 						'seen'         => $row['seen'],
@@ -780,7 +804,7 @@ final class PanelItemRoutes {
 			$langs[ $code ] = array(
 				'override' => (string) ( $overrides[ $code ] ?? '' ),
 				'served'   => '' !== $path ? (string) substr( strrchr( '/' . $path, '/' ) ?: '', 1 ) : '',
-				'auto'     => isset( $overrides[ $code ] ) ? $this->term_routes_collector->translatedSlug( $name, $code ) : null,
+				'auto'     => isset( $overrides[ $code ] ) ? $this->term_routes_collector->translatedSlug( $name, $code, 'term' === $kind ? PostAbsent::TERM : PostAbsent::POST, $oid ) : null,
 			);
 		}
 
@@ -803,7 +827,7 @@ final class PanelItemRoutes {
 		$at  = TranslationRows::databaseNow(); // L25339, as item-strings
 		$ids = get_posts(
 			array(
-				'post_type'        => array_values( get_post_types( array( 'public' => true ) ) ),
+				'post_type'        => \ZeroLingua\Seo\OriginalOnly::owedTitleTypes(),
 				'post_status'      => 'publish',
 				'numberposts'      => 300,
 				'fields'           => 'ids',
@@ -826,20 +850,17 @@ final class PanelItemRoutes {
 				$hashes[ $unit['hash'] ] = true;
 			}
 		}
-		$hashes  = array_keys( $hashes );
-		$sources = $this->tm->rows()->sourcesForHashes( $hashes );
-		$locked  = array_flip( $this->tm->sources()->lockedAmong( $hashes, '' ) );
-		$written = $this->tm->sources()->writtenAmong( $hashes, '', false ); // the language each is written in (L27077)
-		$all_tr   = $this->rows->translationsInOrder( $hashes, $sources );
-		$all_prev = $this->rows->previousInOrder( $hashes, $sources );
-		$all_meta = Writers::named( $this->tm->rows()->translationMetaForHashes( $hashes ) );
-		// The seam's bit here too: the bar's map reads ONE shape from all three routes. A
-		// title whose text the seam observed elsewhere IS that row (identity is content).
+		$hashes   = array_keys( $hashes );
 		$flags    = $this->tm->ownership()->sourceFlagsAmong( $hashes );
+		$sources  = $flags['sources'];
+		$locked   = $flags['locked'];
+		$written  = $this->tm->sources()->writtenAmong( $hashes, '', false ); // the language each is written in (L27077)
+		[ $all_tr, $raw_meta ] = $this->rows->translationsAndMeta( $hashes, $sources );
+		$all_prev = $this->rows->previousInOrder( $hashes, $sources );
+		$all_meta = Writers::named( $raw_meta );
 		$seen     = $flags['seen'];
 		$term_ids = array() !== $flags['terms'] ? $this->tm->ownership()->termIdsByHashes( $flags['terms'] ) : array();
-		// `lockable` below asks canApproveHash() per row — a source-row read and an
-		// owners read each: both for every row at once.
+		// `lockable` below asks canApproveHash() per row — owners primed once (`global_memo` already filled above).
 		$this->authz->primeApproval( $hashes );
 		$strings = array();
 		foreach ( $hashes as $hash ) {
@@ -967,6 +988,10 @@ final class PanelItemRoutes {
 				$by_hash[ (string) $unit['hash'] ] = true;
 			}
 		}
+		// `said`: what somebody clicked, brought after the page; it may be a translation already.
+		foreach ( $request->get_param( 'said' ) ? $this->tm->rows()->hashesSaying( $texts, $lang ) : array() as $among ) {
+			$by_hash += array_fill_keys( $among, true );
+		}
 		// Menu item slots visible on this page (`menu:<id>`): resolve at source so overridden menu
 		// labels still match their source hash even when the override differs from source and generic.
 		$menu_ids = array();
@@ -999,23 +1024,16 @@ final class PanelItemRoutes {
 			return rest_ensure_response( array( 'strings' => array(), 'at' => $at ) );
 		}
 
-		$sources  = $this->tm->rows()->sourcesForHashes( $hashes );
-		$locked   = array_flip( $this->tm->sources()->lockedAmong( $hashes, '' ) );
-		$written = $this->tm->sources()->writtenAmong( $hashes, '', false ); // the language each is written in (L27077)
-		$all_tr   = $this->rows->translationsInOrder( $hashes, $sources );
-		$all_prev = $this->rows->previousInOrder( $hashes, $sources );
-		$all_meta = Writers::named( $this->tm->rows()->translationMetaForHashes( $hashes ) );
-		// WHICH OF THESE THE HTML SEAM SAW — the same key item-strings sends, because
-		// the bar builds ONE map out of both routes and a row must not say what it is
-		// on one surface and stay anonymous on the other. `siteWide` rides beside it
-		// on this route and says the consequence: no post owns this row, so
-		// translating it here changes it everywhere it is painted.
 		$flags    = $this->tm->ownership()->sourceFlagsAmong( $hashes );
+		$sources  = $flags['sources'];
+		$locked   = $flags['locked'];
+		$written  = $this->tm->sources()->writtenAmong( $hashes, '', false ); // the language each is written in (L27077)
+		[ $all_tr, $raw_meta ] = $this->rows->translationsAndMeta( $hashes, $sources );
+		$all_prev = $this->rows->previousInOrder( $hashes, $sources );
+		$all_meta = Writers::named( $raw_meta );
 		$seen     = $flags['seen'];
 		$term_ids = array() !== $flags['terms'] ? $this->tm->ownership()->termIdsByHashes( $flags['terms'] ) : array();
-		// `lockable` below asks canApproveHash() per row, and globalAmong() proved each
-		// row global without filling the memo that question reads: one is_global read a
-		// row on every mount of the bar, up to 400 (2026-09-29). All of them at once.
+		// `lockable` below asks canApproveHash() per row — owners primed once (`global_memo` already filled above).
 		$this->authz->primeApproval( $hashes );
 		$slot_rows = array() !== $menu_slotmap ? $this->tm->rows()->slotRowsFor( array_intersect_key( $menu_slotmap, $sources ) ) : array();
 		$strings   = array();

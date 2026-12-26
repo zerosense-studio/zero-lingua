@@ -58,7 +58,7 @@ final class CanonicalLocalizer {
 		if ( ! is_string( $url ) || '' === $url || $this->context->isUnprefixedDefault() ) {
 			return $url;
 		}
-		if ( preg_match( self::TAG_URL, $url, $m ) ) {
+		if ( str_contains( $url, '<' ) && preg_match( self::TAG_URL, $url, $m ) ) {
 			// The attribute value is HTML-escaped by the plugin (SEOPress:
 			// htmlspecialchars( urldecode( … ) )); repair the URL it encodes and put it
 			// back the same way, so a `&` in a query survives as `&amp;` exactly as
@@ -85,7 +85,7 @@ final class CanonicalLocalizer {
 		}
 		$host = HostMap::hostFor( $code );
 		if ( null !== $host ) {
-			return HostMap::replaceHost( HomeUrl::root(), $host ) . ltrim( $rel, '/' ) . self::extras( $url );
+			return HostMap::rootFor( $host ) . ltrim( $rel, '/' ) . self::extras( $url );
 		}
 		$prefix = Registry::prefixOf( $this->context->current() );
 		if ( '' === $prefix ) {

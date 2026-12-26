@@ -59,6 +59,18 @@ final class Upgrader {
 		// «Has anything on this site been restricted to some languages?» (Store\PostAbsent::FLAG):
 		// read by the serving guard, the listings and the menus on every front-end request.
 		add_option( Persisted::POST_ABSENT_ON, 0, '', true );
+		// «Does zl_id_aliases hold any retired WPML ids?» (Store\IdAliases::FLAG): autoloaded so
+		// sites without aliases pay zero queries per product/post; probed once on an admin page.
+		if ( is_admin() && ! wp_doing_ajax() && ! array_key_exists( Persisted::ID_ALIASES_ON, wp_load_alloptions() ) && false === get_option( Persisted::ID_ALIASES_ON, false ) ) {
+			add_action(
+				'admin_init',
+				static function (): void {
+					if ( current_user_can( 'manage_options' ) && false === get_option( Persisted::ID_ALIASES_ON, false ) ) {
+						\ZeroLingua\Store\IdAliases::seedFlag();
+					}
+				}
+			);
+		}
 		// …and the membership queue below, read right here on every request. Seeded as 0
 		// (no work) and consumed back to 0 rather than deleted, so the row stays autoloaded;
 		// every writer sets 1 over it («work wanted»).
@@ -68,6 +80,9 @@ final class Upgrader {
 		// …and the HTML seam memo's generation (Seam\PassMemo), read at boot on every
 		// request: absent, it would be the same `notoptions` SELECT per request.
 		add_option( Persisted::SEAM_GEN, '0', '', true );
+		add_option( Persisted::SERVING_GEN, '1', '', true );
+		add_option( Persisted::ROUTES_GEN, 1, '', true );
+		add_option( Persisted::TERM_ROUTES_GEN, 1, '', true );
 		// …and the HTML seam's switch (Seam\Mode), read by every front-end render. Its
 		// automatic state is not seeded here: the first read writes it, and that write is
 		// what starts the watch (Mode::state()).
@@ -293,6 +308,12 @@ final class Upgrader {
 					) )->rebuildAll();
 				}
 			),
+			// Addresses that carry a term (`/shop/%product_cat%/`) take its translated slug: one queued rebuild,
+			// so they all move together and the old ones redirect.
+			new Migration(
+				'zl_routes_terms_v1',
+				static fn() => RoutesCollector::onTermRoutesChanged()
+			),
 			// The terms' claim, materialized (Store\TermClaims), after the term rungs on purpose: they
 			// stamp through update_term_meta(), so the hooks already fill the table and the rebuild costs
 			// one INSERT…SELECT. `false`: wanted on a fresh install too, so nothing else must remember it.
@@ -318,7 +339,7 @@ final class Upgrader {
 			// Extractor::MACHINE_RULE. Resumable: `machine_rule <> Extractor::MACHINE_RULE`
 			// is the work list; until it ends the wp-admin filter finishes it on its way in.
 			new Migration(
-				'zl_machine_sealed_v2',
+				'zl_machine_sealed_v3',
 				static function () use ( $tm ): void {
 					$tm->sources()->sealUnsealed();
 				}
@@ -553,6 +574,11 @@ final class Upgrader {
 				$failed = 'missing column: ' . $probe[0] . '.' . $probe[1];
 				return false;
 			}
+		}
+		$missing_index = Schema::missingIndex();
+		if ( null !== $missing_index ) {
+			$failed = 'missing index: ' . $missing_index;
+			return false;
 		}
 		return true;
 	}

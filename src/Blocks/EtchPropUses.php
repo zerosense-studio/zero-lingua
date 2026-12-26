@@ -70,7 +70,7 @@ final class EtchPropUses {
 	 * reset, and the text a text field shows before anybody types — `text`, `search`, and no
 	 * type at all, which HTML reads as `text`.
 	 */
-	private const READ_VALUE_TYPES = array( 'submit', 'button', 'reset', 'text', 'search', '' );
+	public const READ_VALUE_TYPES = array( 'submit', 'button', 'reset', 'text', 'search', '' );
 
 	public function __construct( private readonly EtchPropValues $values ) {}
 

@@ -76,9 +76,11 @@ final class AiExchange {
 		if ( in_array( $code, array( 502, 503, 504, 529 ), true ) ) {
 			return 'unreachable';
 		}
-		if ( false !== strpos( $d, 'no models loaded' ) || false !== strpos( $d, 'model_not_found' )
-			|| false !== strpos( $d, 'no model' ) ) {
+		if ( false !== strpos( $d, 'no models loaded' ) || false !== strpos( $d, 'no model' ) ) {
 			return 'no_model';
+		}
+		if ( false !== strpos( $d, 'model_not_found' ) || ( 404 === $code && ( in_array( 'not_found_error', $kind, true ) || false !== strpos( $d, 'model' ) ) ) ) {
+			return ( 'openai' === $this->settings->provider() && '' !== $this->settings->baseUrl() ) ? 'no_model' : 'bad_model';
 		}
 		if ( $code > 0 ) {
 			return 'http';

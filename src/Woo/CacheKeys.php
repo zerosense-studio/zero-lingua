@@ -28,12 +28,14 @@ final class CacheKeys {
 	}
 
 	public function register(): void {
-		add_filter( 'woocommerce_get_product_subcategories_cache_key', array( $this, 'key' ) );
-		add_filter( 'woocommerce_cached_widget_id', array( $this, 'key' ) );
-		if ( null !== $this->currency ) {
-			$this->wireCurrencyHooks();
+		if ( ! is_admin() || wp_doing_ajax() ) {
+			add_filter( 'woocommerce_get_product_subcategories_cache_key', array( $this, 'key' ) );
+			add_filter( 'woocommerce_cached_widget_id', array( $this, 'key' ) );
+			if ( null !== $this->currency ) {
+				$this->wireCurrencyHooks();
+			}
 		}
-		foreach ( array( 'clean_term_cache', 'save_post', 'deleted_post', 'switch_theme', 'zero_lingua/translation_purge' ) as $hook ) {
+		foreach ( array_merge( array( 'clean_term_cache', 'save_post', 'deleted_post', 'zero_lingua/translation_purge' ), is_admin() ? array( 'switch_theme' ) : array() ) as $hook ) {
 			add_action( $hook, array( self::class, 'stale' ), 10, 0 );
 		}
 	}

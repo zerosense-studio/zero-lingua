@@ -170,7 +170,7 @@ $zl_purge_site = static function () use ( &$zl_any_purged, &$zl_kept_any, &$zl_k
 	if ( is_multisite() && defined( 'WP_LANG_DIR' ) ) {
 		$zl_blog_pack_dir = rtrim( (string) WP_LANG_DIR, '/' ) . '/zero-lingua/' . get_current_blog_id();
 		if ( is_dir( $zl_blog_pack_dir ) ) {
-			foreach ( array( '/*.l10n.php', '/*.tmp', '/catalog-*.json' ) as $zl_pattern ) {
+			foreach ( array( '/*.l10n.php', '/serving-*.php', '/*.tmp', '/catalog-*.json' ) as $zl_pattern ) {
 				foreach ( (array) glob( $zl_blog_pack_dir . $zl_pattern ) as $zl_file ) {
 					wp_delete_file( (string) $zl_file );
 				}
@@ -283,7 +283,7 @@ if ( $zl_any_purged ) {
 if ( ! $zl_kept_any && defined( 'WP_LANG_DIR' ) ) {
 	$zl_pack_dir = rtrim( (string) WP_LANG_DIR, '/' ) . '/zero-lingua';
 	if ( is_dir( $zl_pack_dir ) ) {
-		foreach ( array( '/*.l10n.php', '/*.tmp', '/catalog-*.json', '/*/*.l10n.php', '/*/*.tmp', '/*/catalog-*.json' ) as $zl_pattern ) {
+		foreach ( array( '/*.l10n.php', '/serving-*.php', '/*.tmp', '/catalog-*.json', '/*/*.l10n.php', '/*/serving-*.php', '/*/*.tmp', '/*/catalog-*.json' ) as $zl_pattern ) {
 			foreach ( (array) glob( $zl_pack_dir . $zl_pattern ) as $zl_file ) {
 				wp_delete_file( (string) $zl_file );
 			}

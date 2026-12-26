@@ -558,14 +558,20 @@ final class Hub {
 	 */
 	public function siteIdentity(): array {
 		$non_default = $this->rows()->nonDefault();
-		$items       = array();
-		foreach ( $this->rows()->identityHashes() as $hash => $meta ) {
-			// Site identity is global by definition — ensure the row exists to edit,
-			// and stamp its provenance so approving it stays editor tier.
-			$this->tm->sources()->upsertSource( $hash, $meta['skeleton'], true, Producer::SITE );
-			$items[] = $this->rows()->identityItem( $hash, $meta, $non_default );
+		$identity    = $this->rows()->identityHashes();
+		$hashes      = array_keys( $identity );
+		$primed      = $this->tm->sources()->primeSourceRows( $hashes );
+		try {
+			foreach ( $identity as $hash => $meta ) {
+				if ( ! $this->tm->sources()->sourceRowHolds( $hash, $meta['skeleton'], true, Producer::SITE ) ) {
+					$this->tm->sources()->upsertSource( $hash, $meta['skeleton'], true, Producer::SITE );
+				}
+			}
+		} finally {
+			$this->tm->sources()->unprimeSourceRows( $primed );
 		}
-		return array( 'items' => $items );
+		$this->rows()->primeStatusFor( $hashes, $non_default );
+		return array( 'items' => array_values( array_map( fn( string $h, array $m ): array => $this->rows()->identityItem( $h, $m, $non_default ), $hashes, $identity ) ) );
 	}
 
 	/**

@@ -102,6 +102,8 @@ final class AiClient {
 				sprintf( __( 'No API key configured — add one in %s.', 'zero-lingua' ), \ZeroLingua\Admin\SettingsTabs::path( 'engine' ) );
 			case 'no_model':
 				return __( 'The engine has no model loaded — load one and try again.', 'zero-lingua' );
+			case 'bad_model':
+				return __( 'The selected model is not available on this account — pick another model below.', 'zero-lingua' );
 			case 'unreachable':
 				return __( 'AI did not answer. Try again or keep translating by hand.', 'zero-lingua' );
 			case 'timeout':
@@ -653,8 +655,8 @@ final class AiClient {
 	 *
 	 * @return array<string,string>
 	 */
-	public function listModels(): array {
-		return $this->models()->listModels();
+	public function listModels( ?string $provider = null ): array {
+		return $this->models()->listModels( $provider );
 	}
 
 	/**

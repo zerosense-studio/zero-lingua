@@ -113,6 +113,9 @@ final class Producer {
 	/** An Elementor document's strings (`_elementor_data` on posts and `elementor_library`). */
 	public const ELEMENTOR = 524288;
 
+	/** A text a script writes on the page, chosen in the bar (Live\LiveTexts). */
+	public const SCRIPT = 1048576;
+
 	/**
 	 * The producers whose containers say all they hold (a post's membership, Admin\Hub::claimedElsewhere(), every
 	 * term): an untranslated global of these bits alone that none has claimed for 30 days goes (L27041). Any other keeps it.
@@ -120,7 +123,7 @@ final class Producer {
 	public const RECLAIMABLE = self::POST | self::TERM | self::MENU | self::SITE | self::LOOP;
 
 	/** Producers that represent a real site-wide place outside posts (used with `is_global = 1` for shared-place counts). */
-	public const SITE_WIDE = self::CODE | self::MENU | self::TERM | self::SITE | self::LOOP | self::SEO | self::FORM | self::MEDIA | self::COOKIE | self::BRICKS | self::WOO | self::OPTION | self::GETTEXT | self::REGISTERED;
+	public const SITE_WIDE = self::CODE | self::MENU | self::TERM | self::SITE | self::LOOP | self::SEO | self::FORM | self::MEDIA | self::COOKIE | self::BRICKS | self::WOO | self::OPTION | self::GETTEXT | self::REGISTERED | self::SCRIPT;
 
 	/**
 	 * Every bit, for the drift gate — which asserts that each `upsertSource()` call site in `src/` names one of
@@ -150,6 +153,7 @@ final class Producer {
 			'REGISTERED' => self::REGISTERED,
 			'VISITOR'    => self::VISITOR,
 			'ELEMENTOR'  => self::ELEMENTOR,
+			'SCRIPT'     => self::SCRIPT,
 		);
 	}
 }

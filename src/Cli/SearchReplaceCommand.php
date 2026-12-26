@@ -16,6 +16,9 @@ namespace ZeroLingua\Cli;
 
 use ZeroLingua\Core\Lock;
 use ZeroLingua\Lang\Context;
+use ZeroLingua\Multisite\Network;
+use ZeroLingua\Store\PackLook;
+use ZeroLingua\Store\ServingPack;
 use ZeroLingua\Store\StringMembership;
 use ZeroLingua\Store\TranslationMemory;
 use ZeroLingua\Translate\Hasher;
@@ -41,6 +44,22 @@ final class SearchReplaceCommand {
 			return;
 		}
 		\WP_CLI::add_command( 'zero-lingua search-replace', new self( $tm, $membership, $hasher, $context, $collect ) );
+		self::follow();
+	}
+
+	/** WordPress' own writes the tables behind us: also from a main site without languages, for its network (Setup::refuseCli()). */
+	public static function follow(): void {
+		\WP_CLI::add_hook( 'after_invoke:search-replace', array( self::class, 'repack' ) );
+	}
+
+	/** Every compiled pack of this site, of each one on a network (`--network`), is out of date. */
+	public static function repack(): void {
+		$sites = is_multisite() ? Network::sites( 10000, $limited, active_only: false ) : array( 0 );
+		foreach ( $sites as $site ) {
+			if ( ServingPack::enabled() ) { // else the plugin never ran on this one
+				PackLook::expire();
+			}
+		}
 	}
 
 	/**
@@ -99,7 +118,7 @@ final class SearchReplaceCommand {
 			\WP_CLI::success( 'Nothing to follow: no translation says it, and no text carries either.' );
 			return;
 		}
-		\WP_CLI::confirm( 'Rewrite and re-key them now?', $assoc );
+		Commands::confirm( 'Rewrite and re-key them now?', $assoc );
 		// UNDER THE PASS'S LOCK: the re-collect pass moves the same keys (HomeRekey::settle(),
 		// IdentityRekey) and rewrites the same state rows; the two must not write at once.
 		$done = false;

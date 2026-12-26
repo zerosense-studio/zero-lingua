@@ -16,12 +16,11 @@ final class HostMap {
 
 	public const OPTION = Persisted::LANG_HOSTS;
 
-	/** @var mixed Raw option value last normalized into $map. */
-	private static mixed $raw_memo = false;
-
+	private static ?int $loaded_blog = null;
+	/** @var array<string,string> cached roots (canonical default and host-replaced). */
+	private static array $roots = array();
 	/** @var array<string,string> code => normalized host[:port] */
 	private static array $map = array();
-
 	/** @var array<string,string> normalized host[:port] => code */
 	private static array $by_host = array();
 
@@ -31,26 +30,24 @@ final class HostMap {
 	 * @return array<string,string>
 	 */
 	public static function all(): array {
-		$all = function_exists( 'wp_load_alloptions' ) ? wp_load_alloptions() : array();
-		if ( ! is_array( $all ) || ! array_key_exists( self::OPTION, $all ) ) {
-			return array();
-		}
-		$raw = function_exists( 'get_option' ) ? get_option( self::OPTION, array() ) : $all[ self::OPTION ];
-		if ( $raw === self::$raw_memo ) {
+		$blog = function_exists( 'get_current_blog_id' ) ? (int) get_current_blog_id() : 0;
+		if ( self::$loaded_blog === $blog ) {
 			return self::$map;
 		}
-		self::$raw_memo = $raw;
-		self::$map      = array();
-		self::$by_host  = array();
-		foreach ( is_array( $raw ) ? $raw : array() as $code => $host ) {
-			$clean_code = is_string( $code ) ? Registry::sanitizeCode( $code ) : '';
-			$clean_host = is_scalar( $host ) ? self::sanitizeHost( (string) $host ) : '';
-			if ( '' === $clean_code || '' === $clean_host || isset( self::$by_host[ $clean_host ] ) ) {
-				continue;
+		if ( function_exists( 'add_action' ) ) {
+			foreach ( array( 'update_option_' . self::OPTION, 'add_option_' . self::OPTION, 'delete_option_' . self::OPTION, 'switch_blog' ) as $hook ) {
+				add_action( $hook, array( self::class, 'forget' ), 10, 0 );
 			}
-			self::$map[ $clean_code ]      = $clean_host;
-			self::$by_host[ $clean_host ]  = $clean_code;
 		}
+		self::$loaded_blog = $blog;
+		self::$map         = array();
+		self::$by_host     = array();
+		$all               = function_exists( 'wp_load_alloptions' ) ? wp_load_alloptions() : array();
+		if ( ! is_array( $all ) || ! array_key_exists( self::OPTION, $all ) ) {
+			return self::$map;
+		}
+		$raw = function_exists( 'get_option' ) ? get_option( self::OPTION, array() ) : $all[ self::OPTION ];
+		list( self::$map, self::$by_host ) = self::sanitizeMap( $raw );
 		return self::$map;
 	}
 
@@ -115,35 +112,42 @@ final class HostMap {
 			$raw_default  = ( new Registry() )->default()['code'] ?? '';
 			$default_code = is_scalar( $raw_default ) ? (string) $raw_default : '';
 		}
+		$key = 'c|' . ( self::$loaded_blog ?? 0 ) . '|' . $root . '|' . $default_code;
+		if ( isset( self::$roots[ $key ] ) ) {
+			return self::$roots[ $key ];
+		}
 		$explicit = '' !== $default_code ? self::hostFor( $default_code ) : null;
 		if ( null !== $explicit ) {
-			return self::replaceHost( $root, $explicit );
+			return self::$roots[ $key ] = self::rootFor( $explicit, $root );
 		}
 		$root_code = self::codeForUrl( $root );
 		if ( null !== $root_code && $root_code !== $default_code ) {
 			$raw_home = get_option( 'home' );
 			$raw_auth = self::authorityOfUrl( is_scalar( $raw_home ) ? (string) $raw_home : '' );
 			if ( '' !== $raw_auth ) {
-				return self::replaceHost( $root, $raw_auth );
+				return self::$roots[ $key ] = self::replaceHost( $root, $raw_auth );
 			}
 		}
-		return $root;
+		return self::$roots[ $key ] = $root;
+	}
+
+	/** Memoized `replaceHost( $root, $host )` for repeated link construction on dedicated hosts. */
+	public static function rootFor( string $host, ?string $root = null ): string {
+		$root ??= HomeUrl::root();
+		return self::$roots[ 'h|' . $root . '|' . $host ] ??= self::replaceHost( $root, $host );
 	}
 
 	/** Extract lowercase `host[:port]` from a URL (protocol-relative included, default `:80`/`:443` stripped), or ''. */
 	public static function authorityOfUrl( string $url ): string {
 		$proto_rel = str_starts_with( $url, '//' );
-		$candidate = $proto_rel ? 'https:' . $url : $url;
-		$host      = strtolower( (string) wp_parse_url( $candidate, PHP_URL_HOST ) );
-		if ( '' === $host ) {
+		$parts     = wp_parse_url( $proto_rel ? 'https:' . $url : $url );
+		if ( ! is_array( $parts ) || empty( $parts['host'] ) ) {
 			return '';
 		}
-		$port   = wp_parse_url( $candidate, PHP_URL_PORT );
-		$scheme = $proto_rel ? '' : strtolower( (string) wp_parse_url( $candidate, PHP_URL_SCHEME ) );
-		if ( null === $port || false === $port || ( 'https' === $scheme && 443 === (int) $port ) || ( 'http' === $scheme && 80 === (int) $port ) ) {
-			return $host;
-		}
-		return $host . ':' . (int) $port;
+		$host   = strtolower( (string) $parts['host'] );
+		$port   = isset( $parts['port'] ) ? (int) $parts['port'] : 0;
+		$scheme = $proto_rel ? '' : strtolower( (string) ( $parts['scheme'] ?? '' ) );
+		return ( 0 === $port || ( 'https' === $scheme && 443 === $port ) || ( 'http' === $scheme && 80 === $port ) ) ? $host : $host . ':' . $port;
 	}
 
 	/** Replace `host[:port]` in an absolute or protocol-relative URL, keeping scheme, path, query, fragment. */
@@ -190,16 +194,7 @@ final class HostMap {
 	 * @param array<mixed> $hosts
 	 */
 	public static function save( array $hosts ): void {
-		$clean = array();
-		$used  = array();
-		foreach ( $hosts as $code => $host ) {
-			$c = is_string( $code ) ? Registry::sanitizeCode( $code ) : '';
-			$h = is_scalar( $host ) ? self::sanitizeHost( (string) $host ) : '';
-			if ( '' !== $c && '' !== $h && ! isset( $used[ $h ] ) ) {
-				$clean[ $c ] = $h;
-				$used[ $h ]  = true;
-			}
-		}
+		$clean = self::sanitizeMap( $hosts )[0];
 		self::forget();
 		if ( array() === $clean ) {
 			delete_option( self::OPTION );
@@ -208,10 +203,26 @@ final class HostMap {
 		update_option( self::OPTION, $clean, true );
 	}
 
+	/** @return array{0:array<string,string>,1:array<string,string>} */
+	private static function sanitizeMap( mixed $raw ): array {
+		$map     = array();
+		$by_host = array();
+		foreach ( is_array( $raw ) ? $raw : array() as $code => $host ) {
+			$c = is_string( $code ) ? Registry::sanitizeCode( $code ) : '';
+			$h = is_scalar( $host ) ? self::sanitizeHost( (string) $host ) : '';
+			if ( '' !== $c && '' !== $h && ! isset( $by_host[ $h ] ) ) {
+				$map[ $c ]     = $h;
+				$by_host[ $h ] = $c;
+			}
+		}
+		return array( $map, $by_host );
+	}
+
 	public static function forget(): void {
-		self::$raw_memo = false;
-		self::$map      = array();
-		self::$by_host  = array();
+		self::$loaded_blog = null;
+		self::$roots       = array();
+		self::$map         = array();
+		self::$by_host     = array();
 	}
 
 	/**

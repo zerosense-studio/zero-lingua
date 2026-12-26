@@ -10,18 +10,20 @@ declare(strict_types=1);
 
 namespace ZeroLingua\Frontend;
 
+use ZeroLingua\Store\ServingPack;
+
 final class TextPack {
 
 	/** Part of every file's key: bump it and every site compiles its files again. 3: sanitized (0.12.3). */
 	public const FORMAT = 3;
 
-	/** Seconds a file of an older stamp is left for a request that may still load it (write()). */
-	private const STALE = 300;
-
 	/** What TextGate serves with no pack: «one, or other». */
 	public const PLURAL_FORMS = 'nplurals=2; plural=n != 1;';
 
 	private ?bool $writable = null;
+
+	/** A question the database left unanswered in this request: TextGate remembers it as «no corrections». */
+	private bool $unanswered = false;
 
 	public function __construct( private readonly string $dir ) {}
 
@@ -80,28 +82,21 @@ final class TextPack {
 	public function compile( string $domain, string $locale, ?string $pack, int|string $stamp, callable $corrections ): ?string {
 		$stem = self::stem( $domain, $locale, $pack );
 		$file = $this->dir . '/' . $stem . $this->key( $domain, $locale, $pack, $stamp ) . '.l10n.php';
-		if ( is_readable( $file ) ) {
-			return $file;
-		}
-		if ( ! $this->writable() ) {
-			return null;
-		}
-		$corrections = $corrections();
-		ksort( $corrections, SORT_STRING );
-		$entries = array();
-		$headers = array();
-		if ( null !== $pack ) {
-			$read = \WP_Translation_File::create( $pack );
-			if ( false !== $read ) {
-				$entries = $read->entries();
-				$headers = $read->headers();
-				if ( null !== $read->error() ) {
-					$entries = array();
-					$headers = array();
-				}
+		$build = function () use ( $pack, $corrections ): ?string {
+			$said = $this->ask( $corrections );
+			$read = null !== $pack ? \WP_Translation_File::create( $pack ) : null;
+			$own  = $read ? $read->entries() : array();
+			if ( null === $said || false === $read || null !== $read?->error() ) {
+				return null; // the database or the pack did not answer: no file says «none» for them
 			}
+			return self::export( self::merge( $own, $read?->headers() ?? array(), $said ) );
+		};
+		if ( is_readable( $file ) && null !== ServingPack::read( $file ) ) {
+			$this->watch( $stem, $file, $build );
+			return $file; // read first: WordPress loads it with no guard, and a damaged one would be a 500
 		}
-		return $this->write( $file, $stem, self::export( self::merge( $entries, $headers, $corrections ) ) ) ? $file : null;
+		$php = $this->writable() ? $build() : null;
+		return null !== $php && $this->write( $file, $stem, $php ) ? $file : null;
 	}
 
 	/**
@@ -115,18 +110,42 @@ final class TextPack {
 	public function packless( string $domain, string $locale, int|string $stamp, callable $corrections ): ?array {
 		$stem = self::stem( $domain, $locale, null );
 		$file = $this->dir . '/' . $stem . $this->key( $domain, $locale, null, $stamp ) . '.l10n.php';
-		if ( ! is_readable( $file ) ) {
-			if ( ! $this->writable() ) {
-				return null;
-			}
-			$data = $corrections();
-			ksort( $data, SORT_STRING );
-			if ( ! $this->write( $file, $stem, self::export( array( 'messages' => $data, 'plural-forms' => self::PLURAL_FORMS ) ) ) ) {
-				return null;
-			}
+		$read = is_readable( $file ) ? ServingPack::read( $file ) : null;
+		$said = $read['messages'] ?? null;
+		$build = function () use ( $corrections, &$data ): ?string {
+			$data = $this->ask( $corrections );
+			return null === $data ? null : self::export( array( 'messages' => $data, 'plural-forms' => self::PLURAL_FORMS ) );
+		};
+		if ( ! is_array( $said ) ) {
+			$php = $this->writable() ? $build() : null;
+			return null !== $php && $this->write( $file, $stem, $php ) ? $data : null;
 		}
-		$read = include $file; // phpcs:ignore WordPressVIPMinimum.Files.IncludingFile.UsingVariable -- our own compiled file, named by its content.
-		return is_array( $read ) && is_array( $read['messages'] ?? null ) ? array_map( 'strval', $read['messages'] ) : null;
+		$this->watch( $stem, $file, $build );
+		return array_map( 'strval', $said );
+	}
+
+	/**
+	 * The corrections in a fixed order, or null when the database did not answer.
+	 *
+	 * @param callable():array<string,string> $corrections
+	 * @return array<string,string>|null
+	 */
+	private function ask( callable $corrections ): ?array {
+		global $wpdb;
+		if ( isset( $wpdb ) ) {
+			$wpdb->last_error = '';
+		}
+		$said = $corrections();
+		ksort( $said, SORT_STRING );
+		$this->unanswered = $this->unanswered || '' !== (string) ( $wpdb->last_error ?? '' );
+		return $this->unanswered ? null : $said;
+	}
+
+	/** ServingPack::watch(), but not from another site of the network: this directory is of the one that booted. */
+	private function watch( string $stem, string $file, \Closure $now ): void {
+		if ( self::siteDir() === $this->dir ) {
+			ServingPack::watch( $this->dir, $stem, $file, $now );
+		}
 	}
 
 	/** A file's key: the format, the domain, the locale, the pack's path, size and mtime, and the stamp. */
@@ -153,25 +172,15 @@ final class TextPack {
 
 	/**
 	 * Write $contents to $file via a temp name and rename; false when the disk refused.
-	 * Deletes same-stem siblings only once older than STALE: an older-stamp request may
+	 * Deletes same-stem siblings only once older than ServingPack::STALE: an older-stamp request may
 	 * compile after a newer file exists, and deleting that one would serve untranslated.
 	 */
 	private function write( string $file, string $stem, string $contents ): bool {
-		$temp = $file . '.' . uniqid( '', true ) . '.tmp';
-		// phpcs:ignore WordPress.WP.AlternativeFunctions -- one file, written once; WP_Filesystem may ask for credentials on the front end.
-		if ( false === file_put_contents( $temp, $contents, LOCK_EX ) ) {
+		if ( ! ServingPack::put( $file, $contents ) ) {
 			return false;
 		}
-		// phpcs:ignore WordPress.WP.AlternativeFunctions -- atomic replace, see the class docblock.
-		if ( ! rename( $temp, $file ) ) {
-			wp_delete_file( $temp );
-			return false;
-		}
-		foreach ( (array) glob( $this->dir . '/' . $stem . '*.l10n.php' ) as $old ) {
-			if ( is_string( $old ) && $old !== $file && (int) @filemtime( $old ) < time() - self::STALE ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors -- gone meanwhile: nothing to delete.
-				wp_delete_file( $old );
-			}
-		}
+		ServingPack::looked( $this->dir, $stem );
+		ServingPack::prune( $this->dir . '/' . $stem . '*.l10n.php*', $file );
 		return true;
 	}
 

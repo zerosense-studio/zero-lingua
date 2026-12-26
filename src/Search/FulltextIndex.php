@@ -22,8 +22,13 @@ final class FulltextIndex {
 	public const CRON_HOOK  = 'zl_search_fulltext_run';
 	public const BATCH_SIZE = 200;
 
+	private const EMPTY_STATE = array( 'enabled' => false, 'ready' => array(), 'cursor' => 0, 'langs' => array() );
+
 	/** @var array<int,array<int,true>> blog_id => [post_id => true] */
 	private static array $dirty_posts = array();
+
+	/** @var array{0:int,1:mixed,2:array{enabled:bool,ready:array<string,int>,cursor:int,langs:string[]}}|null */
+	private static ?array $state_memo = null;
 
 	public static function register(): void {
 		add_action( self::CRON_HOOK, array( self::class, 'runCron' ) );
@@ -46,13 +51,17 @@ final class FulltextIndex {
 	 */
 	public static function state(): array {
 		$all = function_exists( 'wp_load_alloptions' ) ? wp_load_alloptions() : array();
-		$raw = array_key_exists( self::OPTION, $all ) ? get_option( self::OPTION, false ) : false;
-		if ( is_bool( $raw ) || is_int( $raw ) || is_string( $raw ) ) {
-			$on = true === $raw || 1 === $raw || '1' === $raw || 'on' === $raw || 'yes' === $raw;
-			return array( 'enabled' => $on, 'ready' => array(), 'cursor' => 0, 'langs' => array() );
+		if ( ! is_array( $all ) || ! array_key_exists( self::OPTION, $all ) ) {
+			return self::EMPTY_STATE;
+		}
+		$blog = self::currentBlogId();
+		$raw  = get_option( self::OPTION, false );
+		if ( null !== self::$state_memo && self::$state_memo[0] === $blog && self::$state_memo[1] === $raw ) {
+			return self::$state_memo[2];
 		}
 		if ( ! is_array( $raw ) ) {
-			return array( 'enabled' => false, 'ready' => array(), 'cursor' => 0, 'langs' => array() );
+			$on = true === $raw || 1 === $raw || '1' === $raw || 'on' === $raw || 'yes' === $raw;
+			return ( self::$state_memo = array( $blog, $raw, array( 'enabled' => $on ) + self::EMPTY_STATE ) )[2];
 		}
 		$ready = array();
 		foreach ( is_array( $raw['ready'] ?? null ) ? $raw['ready'] : array() as $k => $v ) {
@@ -61,13 +70,14 @@ final class FulltextIndex {
 				$ready[ $lang ] = is_numeric( $v ) && ! is_int( $k ) ? max( 1, (int) $v ) : 1;
 			}
 		}
-		$langs = array_values( array_unique( array_filter( is_array( $raw['langs'] ?? null ) ? $raw['langs'] : array(), 'is_string' ) ) );
-		return array(
+		$state = array(
 			'enabled' => ! empty( $raw['enabled'] ) || array() !== $ready,
 			'ready'   => $ready,
 			'cursor'  => max( 0, (int) ( $raw['cursor'] ?? 0 ) ),
-			'langs'   => $langs,
+			'langs'   => array_values( array_unique( array_filter( is_array( $raw['langs'] ?? null ) ? $raw['langs'] : array(), 'is_string' ) ) ),
 		);
+		self::$state_memo = array( $blog, $raw, $state );
+		return $state;
 	}
 
 	public static function enabled(): bool {
@@ -101,8 +111,13 @@ final class FulltextIndex {
 		$state['enabled'] = true;
 		$state['langs']   = $next;
 		update_option( self::OPTION, $state, true );
+		self::again( 0 );
+	}
+
+	/** The next build pass, $wait seconds from now, when none is scheduled. */
+	private static function again( int $wait ): void {
 		if ( function_exists( 'wp_next_scheduled' ) && function_exists( 'wp_schedule_single_event' ) && false === wp_next_scheduled( self::CRON_HOOK ) ) {
-			wp_schedule_single_event( time(), self::CRON_HOOK );
+			wp_schedule_single_event( time() + $wait, self::CRON_HOOK );
 		}
 	}
 
@@ -116,6 +131,9 @@ final class FulltextIndex {
 		$state   = self::state();
 		$targets = self::resolveTargets( $langs ?? ( array() !== $state['langs'] ? $state['langs'] : null ) );
 		if ( array() === $targets || ! SearchIndexStore::ensureTable() ) {
+			if ( null !== $deadline && array() !== $targets ) {
+				self::again( HOUR_IN_SECONDS ); // no table or no key today: an hour, since a server may never have them
+			}
 			return array( 'done' => false, 'indexed' => 0, 'cursor' => $state['cursor'], 'langs' => $targets );
 		}
 		$explicit  = null !== $langs;
@@ -136,16 +154,21 @@ final class FulltextIndex {
 				update_option( self::OPTION, $state, true );
 				return array( 'done' => true, 'indexed' => $indexed, 'cursor' => 0, 'langs' => $targets );
 			}
-			$indexed += SearchIndexStore::indexBatch( $post_ids, $targets );
-			$cursor   = (int) end( $post_ids );
-			if ( null !== $deadline && microtime( true ) >= $deadline ) {
+			$written = null === $post_ids ? null : SearchIndexStore::indexBatch( $post_ids, $targets );
+			if ( null === $written && null === $deadline ) {
+				return array( 'done' => false, 'indexed' => $indexed, 'cursor' => $cursor, 'langs' => $targets );
+			}
+			if ( null !== $post_ids && null !== $written ) {
+				$indexed += $written;
+				$cursor   = (int) end( $post_ids );
+			}
+			// A read that failed resumes from the last good batch, a minute later.
+			if ( null === $written || ( null !== $deadline && microtime( true ) >= $deadline ) ) {
 				$state['enabled'] = true;
 				$state['cursor']  = $cursor;
 				$state['langs']   = array_values( array_unique( array_merge( $targets, $remaining ) ) );
 				update_option( self::OPTION, $state, true );
-				if ( function_exists( 'wp_next_scheduled' ) && function_exists( 'wp_schedule_single_event' ) && false === wp_next_scheduled( self::CRON_HOOK ) ) {
-					wp_schedule_single_event( time() + 5, self::CRON_HOOK );
-				}
+				self::again( null === $written ? 60 : 5 );
 				return array( 'done' => false, 'indexed' => $indexed, 'cursor' => $cursor, 'langs' => $targets );
 			}
 		}
@@ -154,6 +177,9 @@ final class FulltextIndex {
 	/** Cron worker: runs bounded batches under an advisory lock. */
 	public static function runCron(): void {
 		if ( ! Lock::take( 'zl_ft_idx_' ) ) {
+			if ( array() !== self::state()['langs'] ) {
+				self::again( 60 );
+			}
 			return;
 		}
 		try {
@@ -225,11 +251,9 @@ final class FulltextIndex {
 				if ( array() === $ready ) {
 					continue;
 				}
-				if ( count( $ids ) > 25 ) {
+				if ( count( $ids ) > 25 || null === SearchIndexStore::indexBatch( $ids, $ready ) ) {
 					self::arm( $ready, true );
-					continue;
 				}
-				SearchIndexStore::indexBatch( $ids, $ready );
 			} finally {
 				if ( $switched ) {
 					restore_current_blog();
@@ -255,11 +279,9 @@ final class FulltextIndex {
 		foreach ( $ids as $id ) {
 			unset( self::$dirty_posts[ $blog_id ][ $id ] );
 		}
-		if ( count( $ids ) > 25 ) {
+		if ( count( $ids ) > 25 || null === SearchIndexStore::indexBatch( $ids, $ready ) ) {
 			self::arm( $ready, true );
-			return;
 		}
-		SearchIndexStore::indexBatch( $ids, $ready );
 	}
 
 	/** Re-arm a full `cursor = 0` rebuild across ready languages after a site-wide rekey or backfill. */
@@ -279,6 +301,7 @@ final class FulltextIndex {
 	/** Test seam: clear queued dirty post IDs between runs. */
 	public static function forget(): void {
 		self::$dirty_posts = array();
+		self::$state_memo  = null;
 	}
 
 	/**

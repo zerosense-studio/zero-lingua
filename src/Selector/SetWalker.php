@@ -154,11 +154,9 @@ final class SetWalker {
 				$slot_drafts                      = $this->tm->rows()->slotDraftsAmong( $hashes, $lang );
 				$page_cache[ 'reviews|' . $lang ] = $reviews;
 				$page_cache[ 'slots|' . $lang ]   = $slot_drafts;
-				foreach ( $reviews as $hash => $review ) {
-					if ( TranslationMemory::REVIEW_APPROVED !== $review ) {
-						$drafts[ $hash ] = true;
-					}
-				}
+				$waiting                          = array_filter( $reviews, static fn( $review ): bool => TranslationMemory::REVIEW_APPROVED !== $review );
+				$page_cache[ 'unfit|' . $lang ]   = array() === $waiting ? array() : array_fill_keys( $this->tm->writer()->unservable( array_map( 'strval', array_keys( $waiting ) ), $lang ), true );
+				$drafts                          += array_fill_keys( array_keys( $waiting ), true );
 				foreach ( array_keys( $slot_drafts ) as $hash ) {
 					$drafts[ $hash ] = true;
 				}

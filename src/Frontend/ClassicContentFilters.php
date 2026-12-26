@@ -77,7 +77,7 @@ final class ClassicContentFilters {
 			return $text;
 		}
 		$id         = function_exists( 'get_the_ID' ) ? (int) get_the_ID() : 0;
-		$translated = $this->resolver->translateText( $raw, $this->context->code(), false, false, $id > 0 ? 'post:' . $id : null );
+		$translated = $this->resolver->translateText( $raw, $this->context->code(), false, false, $id > 0 ? 'post:' . $id . ':excerpt' : null );
 		if ( null === $translated ) {
 			return $text;
 		}
@@ -192,7 +192,7 @@ final class ClassicContentFilters {
 	 * @return mixed
 	 */
 	public function excerpt( $value, $post = null ) {
-		if ( ! is_string( $value ) || '' === trim( $value ) || ! $this->context->translating() ) {
+		if ( ! $this->context->translating() || ! is_string( $value ) || '' === trim( $value ) ) {
 			return $value;
 		}
 		$post = $post instanceof \WP_Post ? $post : get_post();

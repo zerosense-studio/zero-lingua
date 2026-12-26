@@ -20,13 +20,23 @@ final class Refused {
 	 */
 	private array $texts = array();
 
+	/** @var array<string,true> the same, as the memory names them: a text with tags, or one the theme's quotes changed */
+	private array $hashes = array();
+
 	/** Record a value the structural layer was offered and did not translate. */
-	public function note( string $value ): void {
+	public function note( string $value, string $hash = '' ): void {
+		if ( '' !== $hash ) {
+			$this->hashes[ $hash ] = true;
+		}
 		$text = trim( html_entity_decode( $value, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
 		if ( '' === $text ) {
 			return;
 		}
 		$this->texts[ $text ] = true;
+	}
+
+	public function hasHash( string $hash ): bool {
+		return isset( $this->hashes[ $hash ] );
 	}
 
 	/** Nothing was refused on this render — the answer on nearly every page. */

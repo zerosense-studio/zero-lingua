@@ -28,11 +28,14 @@ final class LocalizedUrl {
 	 * @param array<string,mixed> $lang
 	 */
 	public static function withPrefix( array $lang, string $rel ): string {
-		$host = HostMap::hostFor( self::langCode( $lang ) );
-		if ( null !== $host ) {
-			return HostMap::replaceHost( HomeUrl::root(), $host ) . ( '' !== $rel ? $rel . '/' : '' );
+		if ( HostMap::hasAny() ) {
+			$host = HostMap::hostFor( self::langCode( $lang ) );
+			if ( null !== $host ) {
+				return HostMap::rootFor( $host ) . ( '' !== $rel ? $rel . '/' : '' );
+			}
+			return HostMap::canonicalRoot() . Registry::prefixOf( $lang ) . ( '' !== $rel ? '/' . $rel . '/' : '/' );
 		}
-		return HostMap::canonicalRoot() . Registry::prefixOf( $lang ) . ( '' !== $rel ? '/' . $rel . '/' : '/' );
+		return HomeUrl::root() . Registry::prefixOf( $lang ) . ( '' !== $rel ? '/' . $rel . '/' : '/' );
 	}
 
 	/**
@@ -41,16 +44,17 @@ final class LocalizedUrl {
 	 */
 	public function forPost( int $post_id, array $lang, string $source ): string {
 		$code = self::langCode( $lang );
-		$host = HostMap::hostFor( $code );
 		if ( $this->registry->servesBare( $lang ) ) {
 			return $this->onDefaultHost( $source, $code );
 		}
 		$home     = HomeUrl::root();
+		$has_host = HostMap::hasAny();
+		$host     = $has_host ? HostMap::hostFor( $code ) : null;
 		$is_query = str_contains( $source, '?' );
 		if ( null !== $host ) {
 			$path = $is_query ? null : $this->routes->pathFor( $post_id, $code );
 			if ( null !== $path ) {
-				return self::withPrefix( $lang, $path );
+				return HostMap::rootFor( $host, $home ) . ( '' !== $path ? $path . '/' : '' );
 			}
 			if ( str_starts_with( $source, $home ) || HostMap::ownsUrl( $source ) ) {
 				return HostMap::replaceHost( $source, $host );
@@ -61,21 +65,16 @@ final class LocalizedUrl {
 		if ( '' === $prefix ) {
 			return $source;
 		}
-		$canon = HostMap::canonicalRoot( self::langCode( $this->registry->default() ) );
+		$canon = $has_host ? HostMap::canonicalRoot( self::langCode( $this->registry->default() ) ) : $home;
 		$path  = $is_query ? null : $this->routes->pathFor( $post_id, $code );
 		if ( null !== $path ) {
-			return '' !== $path ? self::withPrefix( $lang, $path ) : $canon . $prefix . '/';
+			return '' !== $path ? $canon . $prefix . '/' . $path . '/' : $canon . $prefix . '/';
 		}
 		if ( str_starts_with( $source, $home ) ) {
 			return $canon . $prefix . '/' . substr( $source, strlen( $home ) );
 		}
-		if ( HostMap::ownsUrl( $source ) ) {
-			$rebased = HostMap::replaceHost( $source, HostMap::authorityOfUrl( $home ) );
-			if ( str_starts_with( $rebased, $home ) ) {
-				return $canon . $prefix . '/' . substr( $rebased, strlen( $home ) );
-			}
-		}
-		return $source;
+		$rebased = $has_host && HostMap::ownsUrl( $source ) ? HostMap::replaceHost( $source, HostMap::authorityOfUrl( $home ) ) : '';
+		return '' !== $rebased && str_starts_with( $rebased, $home ) ? $canon . $prefix . '/' . substr( $rebased, strlen( $home ) ) : $source;
 	}
 
 	/** Rewrite $url back to the canonical default host when HostMap moved it elsewhere. */
@@ -136,11 +135,10 @@ final class LocalizedUrl {
 	 * @param array<string,mixed> $lang
 	 */
 	public function forTerm( \WP_Term $term, array $lang ): string {
-		$home = HomeUrl::root();
 		$base = UrlBases::taxonomyBase( $term->taxonomy );
 		$code = self::langCode( $lang );
 		if ( $this->registry->servesBare( $lang ) ) {
-			return HostMap::canonicalRoot( $code ) . UrlBases::under( $base, TermRoutesCollector::sourceChain( $term ) ) . '/';
+			return ( HostMap::hasAny() ? HostMap::canonicalRoot( $code ) : HomeUrl::root() ) . UrlBases::under( $base, TermRoutesCollector::sourceChain( $term ) ) . '/';
 		}
 		$path = $this->term_routes->pathFor( $term->term_id, $code ) ?? TermRoutesCollector::sourceChain( $term );
 		return self::withPrefix( $lang, UrlBases::under( $this->bases->localizeBase( $code, $base, array( UrlBases::FRONT, UrlBases::taxKind( $term->taxonomy ) ) ), $path ) );
@@ -158,11 +156,9 @@ final class LocalizedUrl {
 		$rel  = trim( $rel, '/' );
 		$code = self::langCode( $lang );
 		if ( $this->registry->servesBare( $lang ) ) {
-			return HostMap::canonicalRoot( $code ) . ( '' !== $rel ? $rel . '/' : '' );
+			return ( HostMap::hasAny() ? HostMap::canonicalRoot( $code ) : HomeUrl::root() ) . ( '' !== $rel ? $rel . '/' : '' );
 		}
-		return '' !== $rel
-			? self::withPrefix( $lang, $this->bases->localizeBase( $code, $rel, $kinds ) )
-			: self::withPrefix( $lang, '' );
+		return self::withPrefix( $lang, '' !== $rel ? $this->bases->localizeBase( $code, $rel, $kinds ) : '' );
 	}
 
 	/**
@@ -174,9 +170,7 @@ final class LocalizedUrl {
 	 */
 	public function forContentPath( string $rel, array $lang, array $kinds = array() ): string {
 		$rel = trim( $rel, '/' );
-		return '' !== $rel
-			? self::withPrefix( $lang, $this->bases->localizePath( self::langCode( $lang ), $rel, $kinds ) )
-			: self::withPrefix( $lang, '' );
+		return self::withPrefix( $lang, '' !== $rel ? $this->bases->localizePath( self::langCode( $lang ), $rel, $kinds ) : '' );
 	}
 
 	/** @param array<string,mixed> $lang */

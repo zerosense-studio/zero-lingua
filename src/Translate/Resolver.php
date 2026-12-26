@@ -40,8 +40,16 @@ final class Resolver {
 	/** @var array<string,array<string,true>> lang => skeleton: what translateText() served this request. */
 	private array $served = array();
 
+	/** @var array<string,array<string,string>> lang => hash => what translateText() served of it this request (Frontend\PrintedPage, L28505). */
+	private array $said = array();
+
 	/** @var array<string,string> template => lang: shortcode strings awaiting post-do_shortcode elision. */
 	private array $deferred_elisions = array();
+
+	/** @return array<string,string> hash => what translateText() served of it this request in $lang */
+	public function said( string $lang ): array {
+		return $this->said[ $lang ] ?? array();
+	}
 
 	/** The language this request served $skeleton in as a translation, or null (Store\SavedBack). */
 	public function servedAs( string $skeleton ): ?string {
@@ -99,7 +107,12 @@ final class Resolver {
 	 * (Translate\Refused), called instead of translateText(), never as well.
 	 */
 	public function refuse( string $value ): void {
-		$this->refused->note( $value );
+		$this->refused->note( $value, (string) ( $this->extractor->unit( $value )['hash'] ?? '' ) );
+	}
+
+	/** Was this text refused on this render? For what says the page again after it (Seo\JsonLd). */
+	public function wasRefused( string $value ): bool {
+		return ! $this->refused->isEmpty() && $this->refused->hasHash( (string) ( $this->extractor->unit( $value )['hash'] ?? '' ) );
 	}
 
 	/** This render's refusals, for the one reader that has to skip them. */
@@ -336,6 +349,10 @@ final class Resolver {
 		// get the default. The row rides with its `mark_order` (PLAN-DEUDA D60) in the same cache entry.
 		$row                 = $this->tm->reader()->translateRow( $unit['hash'], $lang, $raw ? false : null, $slot, (string) $unit['skeleton'] );
 		$translated_skeleton = $row['text'] ?? null;
+		if ( null !== $translated_skeleton && ! $allow_external_url && $this->tm->reader()->keptInOriginal( $slot, (string) $unit['hash'] ) ) {
+			$this->refused->note( $value, (string) $unit['hash'] );
+			return null;
+		}
 		if ( null === $translated_skeleton ) {
 			// Nothing stored, but the value may be a figure with a unit (`3.074 h`): Numbers serves
 			// the figure right and the unit as written; anything else comes back null.
@@ -360,6 +377,7 @@ final class Resolver {
 		if ( $translated_skeleton !== $unit['skeleton'] && ! $allow_external_url ) {
 			// A link is not prose, and swapValue() may still refuse the href it gets.
 			$this->served[ $lang ][ $translated_skeleton ] = true;
+			$this->said[ $lang ][ $unit['hash'] ]          = $translated_skeleton;
 		}
 		if ( $plain && false === strpos( $value, '<' ) ) {
 			// The source holds no tag, so neither may the translation. Strip first, then
@@ -399,7 +417,7 @@ final class Resolver {
 	private function reinjectSafely( string $translated_skeleton, array $placeholders, bool $allow_external_url = false, bool $tags_allowed = false, ?string $source_skeleton = null, ?array $order = null, ?array &$openers = null, array $links = array(), ?array &$linked = null, string $lang = '' ): ?string {
 		$openers = null;
 		$linked  = null;
-		if ( null !== $source_skeleton ) {
+		if ( null !== $source_skeleton && str_contains( $source_skeleton, '<' ) ) {
 			$translated_skeleton = InlineHtml::withSourceTags( $source_skeleton, $translated_skeleton, $order, $openers );
 			if ( null === $translated_skeleton ) {
 				return null;
@@ -407,18 +425,20 @@ final class Resolver {
 			// A mark around a few words: what the source's marked element holds goes back inside the
 			// translation's (InlineHtml::keepWritten()), before the guards judge the served bytes.
 			// The openers handed on are the served string's.
-			$kept_openers        = null;
-			$translated_skeleton = InlineHtml::keepWritten( $source_skeleton, $translated_skeleton, $openers, $kept_openers );
-			$openers             = $kept_openers;
-			// A paragraph link's destination in this language, swapped here only: after the source's
-			// tags, before the sanitizer, each link found by its source tag ($openers, PLAN-DEUDA D60), never position.
-			if ( array() !== $links && null !== $openers ) {
-				$served              = array();
-				$translated_skeleton = InlineHtml::withHrefs( $translated_skeleton, $openers, $links, $served );
-				$linked              = array() === $served ? null : $served;
-				foreach ( $served as $url ) {
-					// The link pass must not re-point it: the person's choice wins (UrlVersions).
-					$this->url_versions->note( $url );
+			if ( null !== $openers ) {
+				$kept_openers        = null;
+				$translated_skeleton = InlineHtml::keepWritten( $source_skeleton, $translated_skeleton, $openers, $kept_openers );
+				$openers             = $kept_openers;
+				// A paragraph link's destination in this language, swapped here only: after the source's
+				// tags, before the sanitizer, each link found by its source tag ($openers, PLAN-DEUDA D60), never position.
+				if ( array() !== $links && null !== $openers ) {
+					$served              = array();
+					$translated_skeleton = InlineHtml::withHrefs( $translated_skeleton, $openers, $links, $served );
+					$linked              = array() === $served ? null : $served;
+					foreach ( $served as $url ) {
+						// The link pass must not re-point it: the person's choice wins (UrlVersions).
+						$this->url_versions->note( $url );
+					}
 				}
 			}
 		}
@@ -469,6 +489,8 @@ final class Resolver {
 		if ( null !== $own ) {
 			$source     = $own;
 			$translated = trim( $translated );
+		} elseif ( '' === $source || ( $source[0] > ' ' && $source[ strlen( $source ) - 1 ] > ' ' ) ) {
+			return $translated;
 		}
 		$lead  = substr( $source, 0, strlen( $source ) - strlen( ltrim( $source ) ) );
 		$trail = substr( $source, strlen( rtrim( $source ) ) );
@@ -508,7 +530,7 @@ final class Resolver {
 	 * backslash-zero run that wp_kses_no_null() strips?
 	 */
 	public static function nothingForKses( string $text ): bool {
-		return ! preg_match( '/[<>&\\\\\x00-\x08\x0B\x0C\x0E-\x1F]/', $text );
+		return strlen( $text ) === strcspn( $text, "<>&\\\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0B\x0C\x0E\x0F\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1A\x1B\x1C\x1D\x1E\x1F" );
 	}
 
 	/**

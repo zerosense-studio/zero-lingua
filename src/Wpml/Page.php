@@ -34,9 +34,10 @@ final class Page {
 				$hook = add_submenu_page( 'zero-lingua', __( 'WPML import', 'zero-lingua' ), __( 'WPML import', 'zero-lingua' ), 'manage_options', self::SLUG, array( $this, 'render' ) );
 				if ( is_string( $hook ) ) {
 					add_action( 'load-' . $hook, array( $this, 'handle' ) );
+					add_action( 'admin_print_styles-' . $hook, array( \ZeroLingua\Admin\SettingsPage::class, 'enqueueBrandStyles' ) );
 				}
 			},
-			20 // after Zerø Lingua's own menu (SettingsPage::menu) has made the parent
+			20 // after Zerø Lingua's own menu (SettingsPage::menu or Setup::menu) has made the parent
 		);
 	}
 

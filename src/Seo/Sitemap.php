@@ -61,7 +61,7 @@ final class Sitemap {
 
 	public function register( bool $front = false ): void {
 		add_action( 'init', array( self::class, 'rewrite' ) );
-		add_filter( 'query_vars', static fn( array $v ): array => array_merge( $v, array( 'zl_sitemap', 'zl_sitemap_page' ) ) );
+		add_filter( 'query_vars', static fn( $v ) => array_merge( (array) $v, array( 'zl_sitemap', 'zl_sitemap_page' ) ) );
 		// Priority 1, to get in front of core's redirect_canonical (10): with the rewrite
 		// rule missing from the stored rules (see requested()), core treats the request as
 		// a page, adds a trailing slash and 301s — crawlers pay two requests and index a URL
@@ -96,7 +96,7 @@ final class Sitemap {
 		// …and the two switches that make a whole slice of the site noindex at once
 		// (Seo\Indexable): Settings → Reading's «Discourage search engines», and an SEO
 		// plugin's noindex or sitemap inclusion per type. One option row each.
-		$options = array( 'blog_public' );
+		$options = array( 'blog_public', \ZeroLingua\Core\Persisted::SITE_OPTIONS );
 		foreach ( SeoPlugin::all() as $plugin ) {
 			$options = array_merge( $options, array_filter( array( $plugin->typeNoindexOption ) ), $plugin->sitemapOptions );
 		}
@@ -206,9 +206,13 @@ final class Sitemap {
 		// routed (REQUEST_URI itself has been handed back to the visitor's URL by now —
 		// Router::restoreRequestUri()), else the request as it arrived.
 		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- raw REQUEST_URI is only parsed for its path.
-		$req_uri = isset( $_SERVER['REQUEST_URI'] ) && is_string( $_SERVER['REQUEST_URI'] ) ? $_SERVER['REQUEST_URI'] : '';
-		$path    = Router::rewrittenPath() ?? (string) wp_parse_url( $req_uri, PHP_URL_PATH );
-		$path = trim( $path, '/' );
+		$req_uri   = isset( $_SERVER['REQUEST_URI'] ) && is_string( $_SERVER['REQUEST_URI'] ) ? $_SERVER['REQUEST_URI'] : '';
+		$rewritten = Router::rewrittenPath();
+		$raw       = $rewritten ?? $req_uri;
+		if ( ! str_contains( $raw, 'zero-lingua-sitemap' ) ) {
+			return null;
+		}
+		$path = trim( null !== $rewritten ? $rewritten : (string) wp_parse_url( $req_uri, PHP_URL_PATH ), '/' );
 		$home = HomeUrl::path();
 		// A path outside the install directory answers null, never passes unstripped
 		// (relativeTo() would hand it back unchanged).
@@ -381,9 +385,6 @@ final class Sitemap {
 			}
 		}
 
-		// One page's entries, each post narrowed to the languages it exists in by
-		// postEntries(); the archives' <lastmod> is newestPerType()'s, so what postEntries()
-		// notes per type is not needed here.
 		$type_modified = array();
 		$noindex_pages = Indexable::noindexPages();
 		foreach ( $ids as $id ) {
@@ -397,15 +398,10 @@ final class Sitemap {
 		$newest   = $this->newestPerType( $archives );
 		foreach ( $archives as $name ) {
 			$rel = $this->archivePath( $name );
-			if ( '' === $rel ) {
-				continue;
+			if ( '' !== $rel ) {
+				$kinds = array( UrlBases::FRONT, UrlBases::archiveKind( $name ) );
+				$xml  .= $this->clusterEntries( $langs, $x_default, $newest[ $name ] ?? '', fn( array $lang ): string => $this->urls->forArchive( $rel, $lang, $kinds ) );
 			}
-			$locs  = array();
-			$kinds = array( UrlBases::FRONT, UrlBases::archiveKind( $name ) );
-			foreach ( $langs as $lang ) {
-				$locs[] = array( $lang, $this->urls->forArchive( $rel, $lang, $kinds ) );
-			}
-			$xml .= $this->entries( $locs, $newest[ $name ] ?? '', $x_default ? $this->urls->forArchive( $rel, $x_default, $kinds ) : '' );
 		}
 
 		if ( $slice['term_to'] > $slice['term_from'] ) {
@@ -443,19 +439,17 @@ final class Sitemap {
 		if ( null !== $this->availability && $this->availability->restricts() ) {
 			$this->availability->prime( PostAbsent::TERM, array_map( static fn( \WP_Term $term ): int => (int) $term->term_id, $terms ) );
 		}
-		$xml = '';
+		$xml       = '';
+		$default_x = null === $this->availability ? $this->registry->xDefaultLang() : null;
 		foreach ( $terms as $term ) {
 			$id      = (int) $term->term_id;
 			$include = null === $seo || ! $seo->isTermNoindex( $id );
 			if ( ! (bool) Hooks::filter( 'zero_lingua/sitemap_include_term', $include, $id, (string) $term->taxonomy ) ) {
 				continue;
 			}
-			$locs = array();
-			foreach ( null !== $this->availability ? $this->availability->publicLanguages( $id, PostAbsent::TERM ) : $langs as $lang ) {
-				$locs[] = array( $lang, $this->urls->forTerm( $term, $lang ) );
-			}
-			$x_default = null !== $this->availability ? $this->availability->xDefaultFor( $id, PostAbsent::TERM ) : $this->registry->xDefaultLang();
-			$xml      .= $this->entries( $locs, '', null !== $x_default ? $this->urls->forTerm( $term, $x_default ) : '' );
+			$term_langs = null !== $this->availability ? $this->availability->publicLanguages( $id, PostAbsent::TERM ) : $langs;
+			$x_default  = null !== $this->availability ? $this->availability->xDefaultFor( $id, PostAbsent::TERM ) : $default_x;
+			$xml       .= $this->clusterEntries( $term_langs, $x_default, '', fn( array $lang ): string => $this->urls->forTerm( $term, $lang ), OriginalOnly::covers( PostAbsent::TERM, $id ) );
 		}
 		return $xml;
 	}
@@ -468,10 +462,10 @@ final class Sitemap {
 	 */
 	private static function primeTerms( array $ids ): void {
 		global $wp_rewrite;
+		$extra  = is_object( $wp_rewrite ) && isset( $wp_rewrite->extra_permastructs ) && is_array( $wp_rewrite->extra_permastructs ) ? $wp_rewrite->extra_permastructs : array();
 		$tags   = array_map( static fn( $taxonomy ): string => '%' . $taxonomy . '%', array_values( get_taxonomies() ) );
 		$tagged = array();
 		foreach ( array_unique( array_map( 'strval', array_map( 'get_post_type', $ids ) ) ) as $type ) {
-			$extra      = is_object( $wp_rewrite ) && isset( $wp_rewrite->extra_permastructs ) && is_array( $wp_rewrite->extra_permastructs ) ? $wp_rewrite->extra_permastructs : array();
 			$raw_struct = 'post' === $type
 				? get_option( 'permalink_structure' )
 				: ( is_array( $extra[ $type ] ?? null ) ? ( $extra[ $type ]['struct'] ?? '' ) : '' );
@@ -654,39 +648,50 @@ final class Sitemap {
 		if ( ! $permalink ) {
 			return '';
 		}
-
-		// Sitemap and robots meta must agree (Seo\Indexable, as the head). The filter is the
-		// per-site escape hatch for what is still not a page.
-		$include = ! Indexable::postNoindex( $id, (string) get_post_type( $id ), $seo, $noindex_pages );
+		$post    = get_post( $id );
+		$type    = $post instanceof \WP_Post && property_exists( $post, 'post_type' ) ? (string) $post->post_type : (string) get_post_type( $id );
+		$include = ! Indexable::postNoindex( $id, $type, $seo, $noindex_pages );
 		if ( ! (bool) Hooks::filter( 'zero_lingua/sitemap_include', $include, $id ) ) {
 			return '';
 		}
-
-		if ( null !== $this->availability && $this->availability->restricts() ) {
-			$codes = array_map( static fn( array $l ): string => is_scalar( $l['code'] ?? null ) ? (string) $l['code'] : '', $this->availability->publicLanguages( $id ) );
-			$langs = array_values( array_filter( $langs, static fn( array $l ): bool => in_array( is_scalar( $l['code'] ?? null ) ? (string) $l['code'] : '', $codes, true ) ) );
+		$alone = OriginalOnly::covers( PostAbsent::POST, $id );
+		if ( null !== $this->availability && ( $this->availability->restricts() || $alone ) ) {
+			$codes = array();
+			foreach ( $this->availability->publicLanguages( $id ) as $l ) {
+				$codes[ self::langCode( $l ) ] = true;
+			}
+			$langs = array_values( array_filter( $langs, static fn( array $l ): bool => isset( $codes[ self::langCode( $l ) ] ) ) );
 			if ( array() === $langs ) {
 				return '';
 			}
 			$x_default = null !== $x_default ? $this->availability->xDefaultFor( $id ) : null;
 		}
-
-		// <lastmod> is the post's own modified time, in every language: a translation is
-		// served from the memory the moment it exists and moves no post row, so the post's
-		// clock is the one thing every language's URL shares.
-		$raw_modified = get_post_field( 'post_modified_gmt', $id );
+		$raw_modified = $post instanceof \WP_Post && property_exists( $post, 'post_modified_gmt' ) ? $post->post_modified_gmt : get_post_field( 'post_modified_gmt', $id );
 		$modified     = self::lastmod( is_scalar( $raw_modified ) ? (string) $raw_modified : '' );
-		$raw_type     = get_post_field( 'post_type', $id );
-		$type         = is_scalar( $raw_type ) ? (string) $raw_type : '';
-		if ( '' !== $modified && $modified > ( $type_modified[ $type ] ?? '' ) ) {
-			$type_modified[ $type ] = $modified;
-		}
+		return $this->clusterEntries( $langs, $x_default, $modified, fn( array $lang ): string => $this->urls->forPost( $id, $lang, $permalink ), $alone );
+	}
 
-		$locs = array();
+	/**
+	 * Build one resource's URLs once per language and reuse the x-default URL when already built.
+	 *
+	 * @param array<int,array<string,mixed>>       $langs
+	 * @param array<string,mixed>|null             $x_default
+	 * @param callable(array<string,mixed>):string $build
+	 * @param bool                                 $alone     kept in the original: its address and no alternates, as in the head (L28294)
+	 */
+	private function clusterEntries( array $langs, ?array $x_default, string $lastmod, callable $build, bool $alone = false ): string {
+		$locs    = array();
+		$by_code = array();
 		foreach ( $langs as $lang ) {
-			$locs[] = array( $lang, $this->localize( $permalink, $lang, $id ) );
+			$href                               = $build( $lang );
+			$locs[]                             = array( $lang, $href );
+			$by_code[ self::langCode( $lang ) ] = $href;
 		}
-		return $this->entries( $locs, $modified, $x_default ? $this->localize( $permalink, $x_default, $id ) : '' );
+		if ( $alone ) {
+			return $this->entries( $locs, $lastmod, '', false );
+		}
+		$x_href = null !== $x_default ? ( $by_code[ self::langCode( $x_default ) ] ?? $build( $x_default ) ) : '';
+		return $this->entries( $locs, $lastmod, $x_href );
 	}
 
 	/**
@@ -697,32 +702,32 @@ final class Sitemap {
 	 * @param string                                           $lastmod        W3C datetime, or '' for none
 	 * @param string                                           $x_default_href '' when the site emits no x-default
 	 */
-	private function entries( array $locs, string $lastmod, string $x_default_href ): string {
+	private function entries( array $locs, string $lastmod, string $x_default_href, bool $cluster = true ): string {
 		$alternates = '';
+		$escaped    = array();
 		foreach ( $locs as [ $lang, $href ] ) {
+			$esc_href  = esc_url( $href );
+			$escaped[] = $esc_href;
 			// The head's codes (Registry::hreflangTags()): two for the variant that keeps the short catch-all.
-			foreach ( $this->registry->hreflangTags( $lang ) as $tag ) {
-				$alternates .= sprintf( "\t\t" . '<xhtml:link rel="alternate" hreflang="%s" href="%s" />' . "\n", esc_attr( $tag ), esc_url( $href ) );
+			foreach ( $cluster ? $this->registry->hreflangTags( $lang ) : array() as $tag ) {
+				$alternates .= "\t\t" . '<xhtml:link rel="alternate" hreflang="' . esc_attr( $tag ) . '" href="' . $esc_href . '" />' . "\n";
 			}
 		}
 		if ( '' !== $x_default_href ) {
-			$alternates .= sprintf(
-				"\t\t" . '<xhtml:link rel="alternate" hreflang="x-default" href="%s" />' . "\n",
-				esc_url( $x_default_href )
-			);
+			$alternates .= "\t\t" . '<xhtml:link rel="alternate" hreflang="x-default" href="' . esc_url( $x_default_href ) . '" />' . "\n";
 		}
 
-		$xml = '';
-		foreach ( $locs as [ , $href ] ) {
-			$xml .= "\t<url>\n";
-			$xml .= "\t\t<loc>" . esc_url( $href ) . "</loc>\n";
-			if ( '' !== $lastmod ) {
-				$xml .= "\t\t<lastmod>" . esc_html( $lastmod ) . "</lastmod>\n";
-			}
-			$xml .= $alternates;
-			$xml .= "\t</url>\n";
+		$lastmod_xml = '' !== $lastmod ? "\t\t<lastmod>" . esc_html( $lastmod ) . "</lastmod>\n" : '';
+		$xml         = '';
+		foreach ( $escaped as $esc_href ) {
+			$xml .= "\t<url>\n\t\t<loc>" . $esc_href . "</loc>\n" . $lastmod_xml . $alternates . "\t</url>\n";
 		}
 		return $xml;
+	}
+
+	/** @param array<string,mixed> $lang */
+	private static function langCode( array $lang ): string {
+		return is_scalar( $lang['code'] ?? null ) ? (string) $lang['code'] : '';
 	}
 
 	/** The XML prolog and the stylesheet a browser reads it with; crawlers ignore the second line (L26265). */
@@ -741,15 +746,5 @@ final class Sitemap {
 		}
 		$ts = strtotime( $mysql_gmt . ' UTC' );
 		return false === $ts ? '' : gmdate( 'Y-m-d\TH:i:s\Z', $ts );
-	}
-
-	/**
-	 * The default language's <loc>/alternate is the bare source permalink — unless the default is prefixed, in
-	 * which case it re-bases under the prefix like every other language.
-	 *
-	 * @param array<string,mixed> $lang
-	 */
-	private function localize( string $permalink, array $lang, int $post_id ): string {
-		return $this->urls->forPost( $post_id, $lang, $permalink );
 	}
 }

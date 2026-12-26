@@ -74,7 +74,7 @@ final class MediaAlt {
 	 * @return mixed
 	 */
 	public function filterSiteLogo( $value ) {
-		if ( ! $this->context->translating() || ! MetaReadGate::isFrontendRead() || ! $this->tm->gates()->hasMedia() ) {
+		if ( ! $this->context->translating() || ! MetaReadGate::isFrontendRead() || ! $this->tm->gates()->hasMedia( $this->context->code() ) ) {
 			return $value;
 		}
 		$orig_id = is_numeric( $value ) ? (int) $value : 0;
@@ -100,7 +100,7 @@ final class MediaAlt {
 		}
 		$oid = is_numeric( $object_id ) ? (int) $object_id : 0;
 		if ( self::THUMB_KEY === $meta_key ) {
-			if ( $this->context->isDefault() || ! $this->tm->gates()->hasMedia() ) {
+			if ( $this->context->isDefault() || ! $this->tm->gates()->hasMedia( $this->context->code() ) ) {
 				return $value;
 			}
 			$stored  = MetaReadGate::readingSource( static fn(): mixed => get_post_meta( $oid, self::THUMB_KEY, true ) );
@@ -135,7 +135,7 @@ final class MediaAlt {
 			return 0;
 		}
 		$unit = $this->extractor->unit( $url, true );
-		if ( null === $unit || ! isset( $this->tm->gates()->mediaHashes()[ (string) $unit['hash'] ] ) ) {
+		if ( null === $unit || ! isset( $this->tm->gates()->mediaHashes( $this->context->code() )[ (string) $unit['hash'] ] ) ) {
 			return 0;
 		}
 		$swapped = $this->resolver->translateText( $url, $this->context->code(), false, true );

@@ -177,10 +177,12 @@ final class GutenbergFormat implements BlockFormat {
 
 		// Resolve translations in document order (so per-occurrence slots count forward), then
 		// splice descending by (chunk, offset) so earlier replacements never shift later offsets.
-		usort(
-			$spans,
-			static fn( array $a, array $b ): int => array( $a['chunk'], $a['offset'] ) <=> array( $b['chunk'], $b['offset'] )
-		);
+		if ( count( $spans ) > 1 ) {
+			usort(
+				$spans,
+				static fn( array $a, array $b ): int => array( $a['chunk'], $a['offset'] ) <=> array( $b['chunk'], $b['offset'] )
+			);
+		}
 		foreach ( $spans as $k => $span ) {
 			$spans[ $k ]['swapped'] = $translate( $span['value'], $span['url'] );
 		}
@@ -350,7 +352,7 @@ final class GutenbergFormat implements BlockFormat {
 			$out[] = $span;
 		}
 
-		return self::withoutNested( $out );
+		return count( $out ) > 1 ? self::withoutNested( $out ) : $out;
 	}
 
 	/**
@@ -658,31 +660,23 @@ final class GutenbergFormat implements BlockFormat {
 	 * @return array<int,array{chunk:int,offset:int,length:int,value:string,prop:string,quote:string,url:bool,media:int|null}>
 	 */
 	private static function withoutNested( array $spans ): array {
-		$out = array();
-		foreach ( $spans as $i => $span ) {
-			if ( '' !== $span['prop'] || null !== $span['media'] ) {
-				$out[] = $span;   // a block attribute or a picture cannot nest inside markup.
-				continue;
-			}
-			$inside = false;
-			foreach ( $spans as $j => $other ) {
-				if ( $i === $j || '' !== $other['prop'] || null !== $other['media'] || $other['chunk'] !== $span['chunk'] ) {
-					continue;
-				}
-				$covers = $other['offset'] <= $span['offset']
-					&& ( $other['offset'] + $other['length'] ) >= ( $span['offset'] + $span['length'] )
-					&& $other['length'] > $span['length'];
-				if ( $covers ) {
-					$inside = true;
-					break;
-				}
-			}
-			if ( ! $inside ) {
-				$out[] = $span;
+		// A block attribute or a picture cannot nest inside markup: only the rest are asked.
+		$inline = array_filter( $spans, static fn( array $s ): bool => '' === $s['prop'] && null === $s['media'] );
+		// In page order, the longer first where two begin together: what covers a span came before it, and
+		// the one that reaches furthest answers for all (one pass: a table brings thousands).
+		uasort( $inline, static fn( array $a, array $b ): int => array( $a['chunk'], $a['offset'], $b['length'] ) <=> array( $b['chunk'], $b['offset'], $a['length'] ) );
+		$far = null;
+		foreach ( $inline as $i => $span ) {
+			$end = $span['offset'] + $span['length'];
+			if ( null === $far || $far['chunk'] !== $span['chunk'] || $far['offset'] + $far['length'] < $end ) {
+				$far = $span;
+			} elseif ( $far['length'] > $span['length'] ) {
+				unset( $spans[ $i ] );
 			}
 		}
-		return $out;
+		return array_values( $spans );
 	}
+
 
 	/**
 	 * Every span of text inside a `<$tag_re>` in this chunk (a table has many cells). The close is matched by

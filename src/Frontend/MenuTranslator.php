@@ -21,6 +21,9 @@ use ZeroLingua\Store\Producer;
 
 final class MenuTranslator {
 
+	/** @var array<string,string> `menu:<id>` => the hash of the label printed there, on an editor's page: two labels may be translated alike. */
+	private array $said = array();
+
 	public function __construct(
 		private readonly Extractor $extractor,
 		private readonly TranslationMemory $tm,
@@ -42,11 +45,32 @@ final class MenuTranslator {
 	}
 
 	/**
-	 * A menu item's label AS TEXT — entities decoded. An INHERITED title passes through `the_title`, where
-	 * wptexturize writes `&` as `&#038;`; hashing that would make a second row for one text.
+	 * A menu item's label AS TEXT — entities decoded: `the_title` writes an inherited one's `&` as `&#038;`.
 	 */
-	private function label( object $item ): string {
+	private static function label( object $item ): string {
 		return html_entity_decode( (string) ( $item->title ?? '' ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+	}
+
+	/** What an item with no label of its own says: its page's title or its term's name, as stored; '' for any other. */
+	private static function inherited( object $item ): string {
+		if ( ! isset( $item->title, $item->post_title, $item->object_id, $item->type ) || '' !== $item->post_title || ! is_scalar( $item->object_id ) ) {
+			return '';
+		}
+		if ( 'post_type' === $item->type ) {
+			$post = get_post( (int) $item->object_id );
+			return $post instanceof \WP_Post ? $post->post_title : '';
+		}
+		$term = 'taxonomy' === $item->type ? get_term( (int) $item->object_id, is_string( $item->object ?? null ) ? $item->object : '' ) : null;
+		return $term instanceof \WP_Term ? $term->name : '';
+	}
+
+	/**
+	 * The text an item is, at source: the label typed on it, or the title or name it inherits, whose row it
+	 * shares. Hashed as `the_title` curls it («L’agenda»), it would be a second row for one text.
+	 */
+	public static function written( object $item ): string {
+		$text = self::inherited( $item );
+		return '' !== $text ? $text : self::label( $item );
 	}
 
 	/**
@@ -92,26 +116,13 @@ final class MenuTranslator {
 	}
 
 	/**
-	 * A refused item's inherited label, read again at source: on a translated page `the_title` and
-	 * get_term() have already translated it. Only for an empty `post_title` of type `post_type` or
-	 * `taxonomy`; from the caches wp_get_nav_menu_items() primed.
+	 * A refused item's inherited label, read again at source: on a translated page `the_title` and get_term()
+	 * have already translated it. From the caches wp_get_nav_menu_items() primed.
 	 */
 	private function asWritten( object $item ): void {
-		if ( ! isset( $item->title, $item->post_title, $item->object_id, $item->type ) || '' !== $item->post_title || ! is_scalar( $item->object_id ) ) {
-			return;
-		}
-		$label = null;
-		if ( 'post_type' === $item->type ) {
-			$post = get_post( (int) $item->object_id );
-			if ( $post instanceof \WP_Post && '' !== $post->post_title ) {
-				$label = $this->context->atSource( static fn() => apply_filters( 'the_title', $post->post_title, $post->ID ) ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- core's own filter, asked exactly as wp_setup_nav_menu_item() asks it.
-			}
-		} elseif ( 'taxonomy' === $item->type ) {
-			$term  = $this->context->atSource( static fn() => get_term( (int) $item->object_id, is_string( $item->object ?? null ) ? $item->object : '' ) );
-			$label = $term instanceof \WP_Term ? $term->name : null;
-		}
-		if ( is_string( $label ) && '' !== $label ) {
-			$item->title = $label;
+		$text = $this->context->atSource( static fn() => self::inherited( $item ) );
+		if ( '' !== $text && isset( $item->title, $item->type, $item->object_id ) ) {
+			$item->title = 'post_type' === $item->type ? $this->context->atSource( static fn() => apply_filters( 'the_title', $text, (int) $item->object_id ) ) : $text; // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- core's own filter, asked exactly as wp_setup_nav_menu_item() asks it.
 		}
 	}
 
@@ -152,6 +163,9 @@ final class MenuTranslator {
 		$slot = self::slotOf( $item );
 		if ( '' !== $slot ) {
 			$atts['data-zl-slot'] = $slot;
+			if ( isset( $this->said[ $slot ] ) ) {
+				$atts['data-zl-said'] = $this->said[ $slot ];
+			}
 		}
 		return $atts;
 	}
@@ -173,7 +187,7 @@ final class MenuTranslator {
 				continue;
 			}
 			$slot = self::slotOf( $item );
-			$unit = '' !== $slot ? $this->extractor->unit( $this->label( $item ) ) : null;
+			$unit = '' !== $slot ? $this->extractor->unit( $this->context->atSource( static fn() => self::written( $item ) ) ) : null;
 			if ( $unit ) {
 				$out[ (string) $unit['hash'] ][] = $slot;
 			}
@@ -208,7 +222,7 @@ final class MenuTranslator {
 					if ( ! is_object( $item ) || self::isRefused( $item, self::refused( array( $item ) ) ) ) {
 						continue;
 					}
-					$unit = $this->extractor->unit( $this->label( $item ) );
+					$unit = $this->extractor->unit( self::written( $item ) );
 					if ( $unit ) {
 						$slot         = self::itemSlot( $id );
 						$out[ $slot ] = array( 'hash' => (string) $unit['hash'], 'source' => (string) $unit['skeleton'], 'slot' => $slot );
@@ -244,7 +258,7 @@ final class MenuTranslator {
 			if ( self::isRefused( $item, $refused ) ) {
 				continue;
 			}
-			$unit = $this->extractor->unit( $this->label( $item ) );
+			$unit = $this->extractor->unit( $this->context->atSource( static fn() => self::written( $item ) ) );
 			if ( $unit && ! isset( $units[ (string) $unit['hash'] ] ) ) {
 				$units[ (string) $unit['hash'] ] = (string) $unit['skeleton'];
 			}
@@ -312,39 +326,48 @@ final class MenuTranslator {
 		// The whole menu's labels in ONE read (Resolver::primeTexts() keys exactly as
 		// translateText() looks up, misses included). A refused item is served as written
 		// and not asked for; an inherited label is re-read at source (asWritten()).
-		$refused = self::refused( $items );
-		$labels  = array();
-		$slots   = array();
+		$refused  = self::refused( $items );
+		$printed  = PrintedPage::active();
+		$reader   = $this->tm->reader();
+		$by_place = $printed || $reader->anyOwnWords( $lang );
+		$labels   = array();
+		$slots    = array();
+		$decoded  = array();
 		foreach ( $items as $item ) {
 			if ( self::isRefused( $item, $refused ) ) {
 				$this->asWritten( $item );
 				continue;
 			}
 			if ( ! empty( $item->title ) && is_string( $item->title ) ) {
-				$text     = $this->label( $item );
-				$labels[] = $text;
-				$slot     = self::slotOf( $item );
-				if ( '' !== $slot ) {
-					$slots[ $text ][] = $slot;
+				$text = self::label( $item );
+				$slot = self::slotOf( $item );
+				// A label nobody typed came translated with its page's title: its own words, and the bar, ask by what is written.
+				$written   = '' !== $slot && $by_place ? $this->context->atSource( static fn() => self::written( $item ) ) : $text;
+				$decoded[] = array( $item, $text, $slot, $written );
+				foreach ( array_unique( array( $text, $written ) ) as $label ) {
+					$labels[] = $label;
+					if ( '' !== $slot ) {
+						$slots[ $label ][] = $slot;
+					}
 				}
 			}
 		}
+		if ( array() === $decoded ) {
+			return $items;
+		}
 		$this->resolver->primeTexts( $labels, $lang, false, $slots );
-		$printed = PrintedPage::active();
-		foreach ( $items as $item ) {
-			if ( ! empty( $item->title ) && is_string( $item->title ) && ! self::isRefused( $item, $refused ) ) {
-				$text       = $this->label( $item );
-				$slot       = self::slotOf( $item );
-				$translated = $this->resolver->translateText( $text, $lang, false, false, '' === $slot ? null : $slot );
-				if ( null !== $translated ) {
-					$item->title = $translated;
-					if ( $printed && '' !== $slot ) {
-						$unit = $this->extractor->unit( $text );
-						if ( null !== $unit && isset( $this->tm->gates()->slottedHashes()[ (string) $unit['hash'] ] ) ) {
-							PrintedPage::slotted( (string) $unit['hash'], $translated );
-						}
-					}
-				}
+		foreach ( $decoded as [ $item, $text, $slot, $written ] ) {
+			$hash       = '' !== $slot && ( $printed || $written !== $text ) ? (string) ( $this->extractor->unit( $written )['hash'] ?? '' ) : '';
+			$has_own    = $written !== $text && $reader->hasOwnWords( $hash, $lang ) && $reader->translateRow( $hash, $lang, null, $slot ) !== $reader->translateRow( $hash, $lang );
+			$translated = $this->resolver->translateText( $has_own ? $written : $text, $lang, false, false, '' === $slot ? null : $slot );
+			if ( $printed && '' !== $hash ) {
+				// The row whose words these are: one kept under the title as `the_title` curls it, while the title has none.
+				$hash                = $has_own || null === $translated || $written === $text ? $hash : (string) ( $this->extractor->unit( $text )['hash'] ?? '' );
+				$this->said[ $slot ] = $hash;
+				PrintedPage::slotted( $hash, $translated ?? $text );
+			}
+			if ( null !== $translated ) {
+				$item->title = $translated;
 			}
 		}
 		return $items;

@@ -11,6 +11,7 @@ declare(strict_types=1);
 namespace ZeroLingua\Store;
 
 use ZeroLingua\Translate\InlineHtml;
+use ZeroLingua\Translate\MarkupSetAside;
 
 final class TranslationWriter {
 
@@ -132,7 +133,10 @@ final class TranslationWriter {
 		// «in order»; a text with no tag pays no query. A composed piece's edges ride it (OWN_EDGES).
 		$order = $own_edges ? InlineHtml::OWN_EDGES : null;
 		if ( str_contains( $text, '<' ) ) {
-			$stored = $wpdb->get_var( $wpdb->prepare( 'SELECT source_text FROM ' . Schema::strings() . ' WHERE hash = %s', $hash ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery
+			$cached = $this->state->source_rows[ $hash ] ?? null;
+			$stored = is_array( $cached )
+				? $cached['source_text']
+				: $wpdb->get_var( $wpdb->prepare( 'SELECT source_text FROM ' . Schema::strings() . ' WHERE hash = %s', $hash ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery
 			$order  = is_string( $stored ) ? InlineHtml::markOrder( $stored, $text ) : null;
 		}
 		// A SCHEMA STAMPED BEFORE `mark_order` (Schema::has(): the upgrade's first request is
@@ -303,12 +307,34 @@ final class TranslationWriter {
 	}
 
 	/**
-	 * Promote a set of hashes to approved: stamps the reviewer and busts the serving cache.
+	 * Promote a set of hashes to approved: stamps the reviewer and busts the serving cache. What the page could not
+	 * serve stays a draft: approved, it would still show the original (L28258).
 	 *
 	 * @param string[] $hashes
 	 */
 	public function approve( array $hashes, string $lang, ?string $slot = null, ?string $text = null, ?string $before = null ): int {
-		return $this->setReview( $hashes, $lang, true, $slot, $text, $before );
+		return $this->setReview( array_diff( $hashes, $this->unservable( $hashes, $lang, $slot ) ), $lang, true, $slot, $text, $before );
+	}
+
+	/**
+	 * The hashes whose waiting translation has links or marks its source lacks: the page would show the original.
+	 *
+	 * @param string[] $hashes
+	 * @return string[]
+	 */
+	public function unservable( array $hashes, string $lang, ?string $slot = null ): array {
+		$out = array();
+		foreach ( array_chunk( array_values( array_unique( array_filter( $hashes ) ) ), 500 ) as $chunk ) {
+			global $wpdb;
+			$sql  = 'SELECT t.hash, t.text, t.mark_order, s.source_text FROM ' . Schema::translations() . ' t JOIN ' . Schema::strings() . ' s ON s.hash = t.hash WHERE t.hash IN (' . MemoryState::placeholders( count( $chunk ) ) . ") AND t.lang = %s AND t.context = %s AND t.review <> 'approved' AND ( s.source_text LIKE %s OR t.text LIKE %s )";
+			$rows = (array) $wpdb->get_results( $wpdb->prepare( $sql, ...array_merge( $chunk, array( $lang, Gates::slotContext( $slot ), '%<%', '%<%' ) ) ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+			foreach ( $rows as $row ) {
+				if ( '' !== (string) ( $row['text'] ?? '' ) && ! MarkupSetAside::serves( (string) $row['source_text'], (string) $row['text'], isset( $row['mark_order'] ) ? (string) $row['mark_order'] : null ) ) {
+					$out[] = (string) $row['hash'];
+				}
+			}
+		}
+		return $out;
 	}
 
 	/**

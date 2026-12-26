@@ -124,7 +124,7 @@ final class SeamCollector {
 
 		$offered_flag = array() !== $candidates || array() !== $visitor;
 		$offered_num  = count( $candidates );
-		$candidates   = $this->withoutOwnedPieces( $candidates, $spoken, $post_id );
+		$candidates   = $this->withoutOwnedPieces( $candidates, $spoken, $segments, $post_id );
 		$owner        = $post_id > 0 && array() !== $candidates && $this->atOwnAddress( $post_id ) ? $post_id : 0;
 		$method       = isset( $_SERVER['REQUEST_METHOD'] ) && is_string( $_SERVER['REQUEST_METHOD'] ) ? $_SERVER['REQUEST_METHOD'] : 'GET'; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
 		if ( array() !== $candidates && ( ( is_user_logged_in()
@@ -169,11 +169,14 @@ final class SeamCollector {
 	}
 
 	/**
+	 * A piece of a text the page owns is not a new string (L13638): a run INSIDE that text and printed there (outsideOf()).
+	 *
 	 * @param array<string,array{hash:string,skeleton:string}> $candidates
 	 * @param array<string,array<int,mixed>>                   $spoken
+	 * @param array<int,array<string,mixed>>                   $segments
 	 * @return array<string,array{hash:string,skeleton:string}>
 	 */
-	private function withoutOwnedPieces( array $candidates, array $spoken, int $post_id ): array {
+	private function withoutOwnedPieces( array $candidates, array $spoken, array $segments, int $post_id ): array {
 		if ( array() === $candidates || array() === $spoken || $post_id <= 0 ) {
 			return $candidates;
 		}
@@ -193,9 +196,19 @@ final class SeamCollector {
 		if ( array() === $owned ) {
 			return $candidates;
 		}
+		$page  = '';
+		$spots = array();
+		foreach ( $segments as $segment ) {
+			if ( 'text' === ( $segment['kind'] ?? '' ) && is_array( $segment['tokens'] ?? null ) ) {
+				$from  = strlen( $page );
+				$page .= self::letters( implode( '', array_map( static fn( mixed $t ): string => is_scalar( $t ) ? (string) $t : '', $segment['tokens'] ) ) );
+				$hash  = is_array( $segment['m'] ?? null ) && is_string( $segment['m']['hash'] ?? null ) ? $segment['m']['hash'] : '';
+				$spots[ $hash ][] = array( $from, strlen( $page ) );
+			}
+		}
 		$holes = array();
 		foreach ( array_keys( $candidates ) as $hash ) {
-			if ( isset( $spoken[ $hash ] ) && self::isPieceOf( $spoken[ $hash ], $owned, $holes ) ) {
+			if ( isset( $spoken[ $hash ] ) && self::isPieceOf( $spoken[ $hash ], $owned, $holes, $page, $spots[ $hash ] ?? array() ) ) {
 				unset( $candidates[ $hash ] );
 			}
 		}
@@ -206,8 +219,10 @@ final class SeamCollector {
 	 * @param array<int,mixed>   $tokens
 	 * @param array<int,string>  $owned
 	 * @param array<int,?string> $holes
+	 * @param string             $page  the page's text, end to end (letters())
+	 * @param array<int,array{0:int,1:int}> $spots where the run is in it
 	 */
-	private static function isPieceOf( array $tokens, array $owned, array &$holes ): bool {
+	private static function isPieceOf( array $tokens, array $owned, array &$holes, string $page, array $spots ): bool {
 		if ( array() === $tokens ) {
 			return false;
 		}
@@ -236,7 +251,10 @@ final class SeamCollector {
 					}
 				}
 				if ( $whole ) {
-					return true;
+					$spots = self::outsideOf( $unit, $page, $spots );
+					if ( array() === $spots ) {
+						return true;
+					}
 				}
 			}
 			if ( str_contains( $unit, "\u{27E6}" ) ) {
@@ -254,6 +272,55 @@ final class SeamCollector {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * The spots of a run that are NOT inside this text as the page printed it: a title that is also a word of the
+	 * sentence below it. The text is looked for whole, by its letters and figures; a hole,
+	 * a tag's code or a part the page never says is a gap, and what follows it must follow in the page too.
+	 *
+	 * @param array<int,array{0:int,1:int}> $spots
+	 * @return array<int,array{0:int,1:int}>
+	 */
+	private static function outsideOf( string $unit, string $page, array $spots ): array {
+		$parts  = preg_split( '/(\x{27E6}\d+\x{27E7}|<(?:script|style)\b.*?<\/(?:script|style)\s*>)|<[^>]*>/isu', $unit, -1, PREG_SPLIT_DELIM_CAPTURE );
+		$groups = array( '' );
+		foreach ( is_array( $parts ) ? $parts : array() as $part ) {
+			$said = 1 === preg_match( '/^(?:\x{27E6}|<)/u', $part ) ? null : self::letters( $part );
+			if ( null === $said || ( '' !== $said && ! str_contains( $page, $said ) ) ) {
+				$groups[] = '';
+			} else {
+				$groups[ array_key_last( $groups ) ] .= $said;
+			}
+		}
+		$groups = array_values( array_filter( $groups, static fn( string $g ): bool => '' !== $g ) );
+		return array_filter(
+			$spots,
+			static function ( array $spot ) use ( $groups, $page ): bool {
+				$end = 0;
+				foreach ( $groups as $i => $group ) {
+					$at = 0 === $i ? strrpos( substr( $page, 0, $spot[0] + strlen( $group ) ), $group ) : strpos( $page, $group, $end );
+					if ( false === $at ) {
+						return true;
+					}
+					$end = $at + strlen( $group );
+				}
+				// The closest one: a heading before the sentence is not its first words, those are nearer the rest.
+				foreach ( array_reverse( $groups ) as $group ) {
+					$at = (int) strrpos( substr( $page, 0, $end ), $group );
+					if ( $at <= $spot[0] && $at + strlen( $group ) >= $spot[1] ) {
+						return false;
+					}
+					$end = $at;
+				}
+				return true;
+			}
+		);
+	}
+
+	/** A text's letters and figures alone: no segment holds the «&» between two spans, and quotes change as they are printed. */
+	private static function letters( string $text ): string {
+		return (string) preg_replace( '/[^\p{L}\p{M}\p{N}]+/u', '', self::spelling( $text ) );
 	}
 
 	private static function spelling( string $text ): string {

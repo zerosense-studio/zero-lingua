@@ -50,7 +50,9 @@ final class SiteStrings {
 	) {}
 
 	public function registerCollector(): void {
-		add_action( 'admin_init', array( $this, 'collect' ) );
+		if ( ! wp_doing_ajax() ) {
+			add_action( 'admin_init', array( $this, 'collect' ) );
+		}
 		add_action( 'update_option_blogname', array( $this, 'collect' ) );
 		add_action( 'update_option_blogdescription', array( $this, 'collect' ) );
 		add_action( 'update_option_site_logo', array( $this, 'collectWithLogo' ) );

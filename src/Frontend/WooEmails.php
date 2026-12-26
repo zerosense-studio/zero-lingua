@@ -336,6 +336,10 @@ final class WooEmails {
 	 */
 	private function refreshEmail( $email ): void {
 		if ( is_object( $email ) && method_exists( $email, 'init_settings' ) ) {
+			// The closing line («Thanks for shopping with us») is a default too, kept in the language Woo built the email in.
+			if ( isset( $email->form_fields['additional_content']['default'] ) && method_exists( $email, 'get_default_additional_content' ) ) {
+				$email->form_fields['additional_content']['default'] = $email->get_default_additional_content();
+			}
 			$email->init_settings();
 		}
 	}

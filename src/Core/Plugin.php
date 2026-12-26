@@ -69,6 +69,7 @@ use ZeroLingua\Routing\TermRoutesCollector;
 use ZeroLingua\Routing\UrlBases;
 use ZeroLingua\Security\Authz;
 use ZeroLingua\Seo\BricksPageSettings;
+use ZeroLingua\Seo\FlatTemplates;
 use ZeroLingua\Seo\Head;
 use ZeroLingua\Seo\CanonicalLocalizer;
 use ZeroLingua\Seo\JsonLd;
@@ -81,6 +82,7 @@ use ZeroLingua\Seo\Sitemap;
 use ZeroLingua\Seo\SourceOnlyCache;
 use ZeroLingua\Seo\SourceOnlyMemo;
 use ZeroLingua\Seo\SourceOnlyStore;
+use ZeroLingua\Seo\TitleVariables;
 use ZeroLingua\Store\Routes;
 use ZeroLingua\Store\StringMembership;
 use ZeroLingua\Store\TermRoutes;
@@ -261,7 +263,7 @@ final class Plugin {
 	private ?\ZeroLingua\Woo\SettingsText $woo_settings  = null;
 	private ?\ZeroLingua\Woo\OrderItemText $order_items  = null;
 	private ?SiteStrings $site_strings                   = null;
-	private ?SiteTemplates $seo_templates                = null;
+	private SiteTemplates|FlatTemplates|null $seo_templates = null;
 	private ?LoopTranslator $loops                       = null;
 	private ?WsFormTranslator $ws_forms                  = null;
 	private bool $bricks_lane                            = false;
@@ -295,7 +297,15 @@ final class Plugin {
 	private function siteStrings(): SiteStrings { return $this->site_strings ??= new SiteStrings( $this->extractor, $this->tm, $this->resolver, $this->context ); }
 	private function loops(): LoopTranslator { return $this->loops ??= new LoopTranslator( $this->extractor, $this->tm, $this->resolver, $this->context ); }
 	private function wooAttributes(): ?WooAttributes { return $this->woo ? ( $this->woo_attributes ??= new WooAttributes( $this->extractor, $this->tm, $this->resolver, $this->context ) ) : null; }
-	private function seoTemplates(): ?SiteTemplates { return defined( 'SEOPRESS_VERSION' ) ? ( $this->seo_templates ??= new SiteTemplates( $this->extractor, $this->tm, $this->resolver, $this->context ) ) : null; }
+	private function seoTemplates(): SiteTemplates|FlatTemplates|null {
+		$plugin = null === $this->seo_templates ? SeoPlugin::active() : null;
+		if ( 'SEOPress' === $plugin?->name ) {
+			$this->seo_templates = new SiteTemplates( $this->extractor, $this->tm, $this->resolver, $this->context );
+		} elseif ( null !== $plugin && array() !== $plugin->flatTemplates ) {
+			$this->seo_templates = new FlatTemplates( $this->extractor, $this->tm, $this->resolver, $this->context, $plugin->name, $plugin->flatTemplates );
+		}
+		return $this->seo_templates;
+	}
 	private function bricksSettings(): ?BricksPageSettings { return $this->bricks_lane ? ( $this->bricks_settings ??= new BricksPageSettings( $this->metaCollector(), $this->resolver, $this->context ) ) : null; }
 	private function internalLinks(): InternalLinks { return $this->internal_links ??= new InternalLinks( $this->registry, $this->routes, $this->term_routes, $this->localized_urls, $this->url_bases, null, null, $this->avail ); }
 	private function authz(): Authz { return $this->authz ??= new Authz( $this->tm ); }
@@ -461,6 +471,7 @@ final class Plugin {
 		}
 		if ( ! $front ) {
 			add_action( Persisted::SETUP_PACKS, array( \ZeroLingua\Setup\Packs::class, 'run' ), 10, 0 );
+			add_action( Persisted::EXTENSION_PACKS, array( \ZeroLingua\Lang\LanguagePacks::class, 'extensions' ), 10, 0 );
 		}
 		$this->dormant = $dormant;
 		$this->card    = $card;
@@ -474,6 +485,7 @@ final class Plugin {
 			$code_strings = new CodeStrings( $extractor, $tm, $resolver, $context, $text_gate );
 			$code_strings->register();
 			$code_strings->publish();
+			( new \ZeroLingua\Frontend\SiteFormats( $extractor, $context, $text_gate ) )->register();
 
 			$router = new Router( $registry, $context, $routes, $term_routes, $url_bases );
 			$router->register();
@@ -495,13 +507,22 @@ final class Plugin {
 					add_filter( 'woocommerce_add_to_cart_product_id', static fn( $id ) => ( new \ZeroLingua\Routing\AliasRedirect( new \ZeroLingua\Store\IdAliases() ) )->addToCart( $id ) );
 				}
 			}
-			$render_adapter       = new RenderAdapter( $resolver, $context, fn(): Status => $this->status(), $tm, new PrimeList( $tm ) );
+			$render_adapter       = new RenderAdapter( $resolver, $context, fn(): Status => $this->status(), $tm, static fn(): PrimeList => new PrimeList( $tm ) );
 			$render_adapter->register();
 			$this->render_adapter = $render_adapter;
 			$language_switch      = new LanguageSwitch( $registry, $context, $render_adapter );
 			$language_switch->register();
 			$language_switch->publish();
-			( new Head( $registry, $context, $localized_urls, $avail ) )->register();
+			$oembed_instance = null;
+			$oembed          = static function () use ( &$oembed_instance, $registry, $context, $router, $avail, $language_switch, $routes, $url_bases ): \ZeroLingua\Routing\Oembed {
+				return $oembed_instance ??= new \ZeroLingua\Routing\Oembed( $registry, $context, $router, $avail, $language_switch, new \ZeroLingua\Routing\PostBehindUrl( $registry, $routes, $url_bases ) );
+			};
+			add_filter( 'oembed_request_post_id', static fn( $post_id, $url ): int => $oembed()->postId( is_numeric( $post_id ) ? (int) $post_id : 0, is_string( $url ) ? $url : '' ), 10, 2 );
+			add_filter( 'pre_oembed_result', static fn( $result, $url, $args ) => $oembed()->preResult( $result, is_string( $url ) ? $url : '', is_array( $args ) ? $args : array() ), 11, 3 );
+			$non_page = is_admin() || wp_doing_ajax() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) || ( defined( 'WP_CLI' ) && WP_CLI );
+			if ( ! $non_page ) {
+				( new Head( $registry, $context, $localized_urls, $avail ) )->register();
+			}
 			$seo       = SeoPlugin::active();
 			$this->seo = $seo;
 			( new MediaAlt( $extractor, $tm, $resolver, $context, $render_adapter ) )->register();
@@ -511,6 +532,9 @@ final class Plugin {
 			}
 			if ( defined( 'SURECOOKIE_VERSION' ) ) {
 				( new CookieBanner( $extractor, $tm, $resolver, $context ) )->register();
+			}
+			if ( class_exists( '\EventON', false ) ) {
+				( new \ZeroLingua\Frontend\EventOn( $resolver, $context, $this->pieceSeam( ... ) ) )->register();
 			}
 			if ( SiteOptions::browserBar() || ( SiteOptions::returnBar() && $avail->restricts() ) ) {
 				( new \ZeroLingua\BrowserBar\BrowserBar( $registry, $localized_urls, $avail ) )->register();
@@ -583,29 +607,66 @@ final class Plugin {
 			}
 
 			// RUNG 5, the HTML seam: buffered at 200; invalidation listeners only run outside front reads.
-			$link_scan       = new \ZeroLingua\Seam\LinkScan();
-			$this->link_scan = $link_scan;
 			if ( ! $front ) {
 				\ZeroLingua\Seam\PassMemo::register();
 				\ZeroLingua\Seam\Mode::register();
+				\ZeroLingua\Store\ServingPack::register();
 			}
-			( new HtmlSeam(
-				new SeamSegmenter(),
-				new SeamIdentity( $extractor, $hasher ),
-				$resolver,
-				$tm,
-				$context,
-				new SeamObserved( $tm, $this->membership() ),
-				$link_scan,
-				new \ZeroLingua\Seam\PassMemo(),
-				new \ZeroLingua\Seam\Mode()
-			) )->register();
+			if ( ! $non_page ) {
+				$link_scan       = new \ZeroLingua\Seam\LinkScan();
+				$this->link_scan = $link_scan;
+				if ( $front ) {
+					if ( false !== \ZeroLingua\Seam\Mode::constant() ) {
+						add_action(
+							'template_redirect',
+							function () use ( $extractor, $hasher, $resolver, $tm, $context, $link_scan ): void {
+								if ( null !== \ZeroLingua\Seam\SweepRequest::current() || ! HtmlSeam::wanted() ) {
+									return;
+								}
+								if ( ! $context->isDefault() && \ZeroLingua\Store\ServingPack::isEmptyForChain( $context->code() ) ) {
+									return;
+								}
+								$mode = new \ZeroLingua\Seam\Mode();
+								if ( \ZeroLingua\Seam\Mode::SKIP === $mode->plan( ! is_user_logged_in() ) ) {
+									return;
+								}
+								$seam = new HtmlSeam(
+									new SeamSegmenter(),
+									new SeamIdentity( $extractor, $hasher ),
+									$resolver,
+									$tm,
+									$context,
+									new SeamObserved( $tm, $this->membership() ),
+									$link_scan,
+									new \ZeroLingua\Seam\PassMemo(),
+									$mode
+								);
+								ob_start( array( $seam, 'filter' ) );
+								add_action( 'shutdown', array( $seam, 'settle' ), 1 );
+							},
+							200
+						);
+					}
+				} else {
+					( new HtmlSeam(
+						new SeamSegmenter(),
+						new SeamIdentity( $extractor, $hasher ),
+						$resolver,
+						$tm,
+						$context,
+						new SeamObserved( $tm, $this->membership() ),
+						$link_scan,
+						new \ZeroLingua\Seam\PassMemo(),
+						new \ZeroLingua\Seam\Mode()
+					) )->register();
+				}
+			}
 			if ( isset( $_SERVER['HTTP_X_ZERO_LINGUA_SWEEP'] ) ) { // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- presence check only.
 				\ZeroLingua\Seam\SweepRequest::boot();
 			}
 			$switcher = new Switcher( $registry, $context, $localized_urls, $avail );
 			$switcher->register();
-			( new SwitcherBlock( $switcher ) )->register();
+			( new SwitcherBlock( $switcher ) )->register( $front );
 			if ( $bricks_lane ) {
 				( new BricksSwitcherElement( $switcher ) )->register();
 				( new BricksLanguageCondition( $registry, $context ) )->register();
@@ -705,10 +766,21 @@ final class Plugin {
 		if ( array() !== ( $this->seo?->canonicalFilters ?? array() ) ) {
 			( new CanonicalLocalizer( $this->context, $this->registry ) )->register();
 		}
+		if ( array() !== SiteOptions::originalOnly() ) {
+			( new \ZeroLingua\Seo\OriginalOnly( $this->context, $this->avail ) )->register( $this->seo );
+		}
 		( new LinkLocalizer( $this->context, $this->routes, $this->term_routes, $this->localized_urls, $this->avail ) )->register();
+		// Only a vendor that stores its rows prints addresses no permalink filter reached.
+		$links = null === $this->seo?->saveFilter ? null : fn( array $urls ): array => $this->internalLinks()->localizeAll( $urls, $this->context->current() );
+		( new JsonLd( $this->resolver, $this->context, $links ) )->register();
 		if ( null !== $this->router ) {
 			( new ServedLinks( $this->context, $this->internalLinks(), $this->resolver, $this->router, $this->link_scan ) )->register();
 		}
+	}
+
+	/** The seam for a piece of HTML that is not a page (HtmlSeam::fragment()). */
+	private function pieceSeam(): HtmlSeam {
+		return new HtmlSeam( new SeamSegmenter(), new SeamIdentity( $this->extractor, $this->hasher ), $this->resolver, $this->tm, $this->context, new SeamObserved( $this->tm, $this->membership() ) );
 	}
 
 	/** Target-language-only translation appliers, deferred on default-language front reads. */
@@ -727,8 +799,10 @@ final class Plugin {
 		( new TitleTranslator( $resolver, $context ) )->register();
 		if ( null !== $seo ) {
 			( new MetaApplier( $resolver, $context ) )->register();
+			if ( null !== $seo->variablesFilter ) {
+				( new TitleVariables( $resolver, $context ) )->register( $seo->variablesFilter );
+			}
 		}
-		( new JsonLd( $resolver, $context ) )->register();
 		if ( null !== $seo?->saveFilter ) {
 			( new SourceOnlyStore( $context ) )->register();
 		}
@@ -786,6 +860,9 @@ final class Plugin {
 		}
 		( new ClassicContentFilters( $resolver, $context ) )->register( $this->bricks_lane );
 		( new TemplateNumbers( $context, $this->numbers ) )->register();
+		if ( \ZeroLingua\Live\LiveTexts::active() ) {
+			( new \ZeroLingua\Live\PageTexts( $context, $this->tm ) )->register();
+		}
 	}
 
 	/** Logged-in front-end chrome (panel, admin-bar chip, printed-page counter) or PrintedSweep measure only. */
@@ -798,10 +875,11 @@ final class Plugin {
 		if ( ! $sweep_only ) {
 			PanelLocale::register();
 			( new BuilderPanel( $this->hub(), $this->aiSettings(), $this->license(), $this->authz(), $this->context, $this->tm, $ws_forms ) )->register();
+			add_action( 'wp_head', fn() => \ZeroLingua\Live\PageTexts::hear( $this->context, $this->authz() ), 0 );
 		}
-		$printed_page = new \ZeroLingua\Frontend\PrintedPage( $this->tm, $this->extractor );
+		$printed_page = new \ZeroLingua\Frontend\PrintedPage( $this->tm, $this->extractor, $this->resolver );
 		$printed_page->register();
-		( new AdminBarChip( $this->registry, $this->context, $this->status(), $this->hub(), $this->taxonomies(), $ws_forms, $printed_page ) )->register();
+		( new AdminBarChip( $this->registry, $this->context, $this->status(), $this->hub(), $ws_forms, $printed_page ) )->register();
 	}
 
 	/** Non-front wiring: writers, collectors, AI, REST, admin, CLI, cron, Upgrader, Recollector, Detect. */
@@ -813,7 +891,9 @@ final class Plugin {
 		if ( ! $this->dormant ) {
 			\ZeroLingua\Seam\PassMemo::register();
 			\ZeroLingua\Seam\Mode::register();
+			\ZeroLingua\Store\ServingPack::register();
 			$this->wireTargetFront();
+			( new \ZeroLingua\Live\Answers( $this->context, $this->pieceSeam( ... ) ) )->register();
 		}
 		$handles               = NonFrontWiring::wire(
 			$this->registry,

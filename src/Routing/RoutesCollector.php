@@ -13,9 +13,14 @@ namespace ZeroLingua\Routing;
 use ZeroLingua\Core\Hooks;
 use ZeroLingua\Core\Persisted;
 use ZeroLingua\Core\PostWalk;
+use ZeroLingua\Core\Retry;
 use ZeroLingua\Core\WpmlCompat;
 use ZeroLingua\Frontend\LinkLocalizer;
 use ZeroLingua\Lang\Registry;
+use ZeroLingua\Seo\OriginalOnly;
+use ZeroLingua\Store\MemoryState;
+use ZeroLingua\Store\PackLook;
+use ZeroLingua\Store\PostAbsent;
 use ZeroLingua\Store\Routes;
 use ZeroLingua\Store\TermRoutes;
 use ZeroLingua\Store\TranslationMemory;
@@ -59,15 +64,44 @@ final class RoutesCollector {
 		// as TermRoutesCollector does for terms. Bounded: flushPurge() has already
 		// resolved the affected posts, so only those are rebuilt, never rebuildAll().
 		add_action( 'zero_lingua/translation_purge', array( $this, 'onTranslationsChanged' ), 10, 2 );
-		// %category% structures bake term slugs into post paths, so a term-route
+		// A permalink that names a taxonomy bakes term slugs into post paths, so a term-route
 		// change (translated name approved, manual term-slug override) must
 		// re-derive post routes.
-		add_action( 'zero_lingua/term_routes_changed', array( $this, 'onTermRoutesChanged' ) );
+		add_action( 'zero_lingua/term_routes_changed', array( self::class, 'onTermRoutesChanged' ) );
 		add_action( self::REBUILD_EVENT, array( $this, 'rebuildAll' ) );
+		add_action( Persisted::RETRY, array( $this, 'onRetry' ) );
 		// The front page moves without a save (Settings → Reading). See onFrontPageChanged().
 		add_action( 'update_option_page_on_front', array( $this, 'onFrontPageChanged' ), 10, 3 );
 		add_action( 'update_option_show_on_front', array( $this, 'onFrontPageChanged' ), 10, 3 );
 		add_action( 'transition_post_status', array( $this, 'onTransition' ), 10, 3 );
+		add_action( 'pre_post_update', array( $this, 'onBefore' ) );
+		add_action( 'post_updated', array( $this, 'onUpdated' ), 10, 3 );
+	}
+
+	/**
+	 * The compiled routes also hold each page's SOURCE slug (Routes::routedSourceSlugs()): one renamed while its
+	 * translated address stays writes no route, so the generation moves here.
+	 *
+	 * @param mixed $id
+	 * @param mixed $after
+	 * @param mixed $before
+	 */
+	public function onUpdated( $id, $after, $before ): void {
+		if ( $after instanceof \WP_Post && $before instanceof \WP_Post && '' !== $before->post_name && $after->post_name !== $before->post_name ) {
+			Routes::bumpGen();
+		}
+	}
+
+	/**
+	 * A post about to change, noted before it does (Retry::open()).
+	 *
+	 * @param mixed $post_id
+	 */
+	public function onBefore( $post_id ): void {
+		$id = is_numeric( $post_id ) ? (int) $post_id : 0;
+		if ( is_post_type_viewable( (string) get_post_type( $id ) ) ) {
+			Retry::open( Retry::POST, (string) $id );
+		}
 	}
 
 	/**
@@ -80,6 +114,9 @@ final class RoutesCollector {
 	public function onTransition( $new_status, $old_status, $post ): void {
 		if ( 'publish' === $new_status && 'publish' !== $old_status && $post instanceof \WP_Post ) {
 			$this->arrived[ $post->ID ] = true;
+		}
+		if ( 'new' === $old_status && $post instanceof \WP_Post ) {
+			$this->onBefore( $post->ID );
 		}
 	}
 
@@ -107,12 +144,74 @@ final class RoutesCollector {
 		}
 		$moved = false;
 		foreach ( $ids as $id ) {
-			$post  = get_post( $id );
-			$moved = ( $post instanceof \WP_Post && $this->derive( $id, $post ) ) || $moved;
+			$moved = $this->again( $id ) || $moved;
 		}
 		if ( $moved ) {
 			$this->announce();
 		}
+	}
+
+	/** What a failed read left for later (Core\Retry): the texts first, whose purge names posts and terms of its own. */
+	public function onRetry(): void {
+		Retry::run(
+			Retry::HASH,
+			function ( array $hashes ): void {
+				foreach ( $hashes as $hash ) {
+					$this->tm->purge()->markDirty( (string) $hash );
+				}
+				$this->tm->purge()->flushPurge();
+			}
+		);
+		Retry::run(
+			Retry::POST,
+			function ( array $ids ): void {
+				foreach ( $ids as $id ) {
+					if ( $this->again( (int) $id ) ) {
+						$this->announce(); // no save goes with it, so nothing else tells the page caches
+					}
+					$this->onSaveBelow( (int) $id );
+				}
+			}
+		);
+		Retry::run(
+			Retry::ALL,
+			function (): void {
+				$this->rebuildAll();
+				$this->announce();
+				PackLook::expire(); // what else it carried may be texts
+			}
+		);
+	}
+
+	/** The pages under one, whose addresses carry its slug: after a slug set by hand. */
+	public function onSaveBelow( int $id ): void {
+		$type = (string) get_post_type( $id );
+		if ( ! is_post_type_hierarchical( $type ) || ! function_exists( 'get_pages' ) ) {
+			return;
+		}
+		$since = MemoryState::failures();
+		$below = get_pages( array( 'child_of' => $id, 'post_type' => $type, 'post_status' => array( 'publish', 'draft', 'pending', 'future', 'private' ) ) );
+		Retry::held( Retry::POST, $id, $since );
+		foreach ( $below ?: array() as $child ) {
+			if ( $child instanceof \WP_Post ) {
+				$this->onSave( $child->ID, $child );
+			}
+		}
+	}
+
+	/**
+	 * derive() by id. A post that could not be read is left for later; one that is not there is not.
+	 *
+	 * @phpstan-impure
+	 */
+	private function again( int $id ): bool {
+		$since = MemoryState::failures();
+		$post  = get_post( $id );
+		if ( ! $post instanceof \WP_Post ) {
+			Retry::held( Retry::POST, $id, $since );
+			return false;
+		}
+		return $this->derive( $id, $post );
 	}
 
 	/** `zero_lingua/routes_changed` (the sitemap and every page cache), once per request, at `shutdown` — the shape Lang\ContentLanguages uses. */
@@ -145,8 +244,11 @@ final class RoutesCollector {
 			_prime_post_caches( array_map( 'intval', (array) $post_ids ), false, false );
 		}
 		foreach ( (array) $post_ids as $pid ) {
-			$post = get_post( (int) $pid );
-			if ( $post && ( null === $changed || $this->addressReads( $post, $changed ) ) ) {
+			$since = MemoryState::failures();
+			$post  = get_post( (int) $pid );
+			if ( ! $post ) {
+				Retry::held( Retry::POST, (int) $pid, $since );
+			} elseif ( null === $changed || $this->addressReads( $post, $changed ) ) {
 				$this->onSave( (int) $pid, $post );
 			}
 		}
@@ -167,12 +269,11 @@ final class RoutesCollector {
 	}
 
 	/**
-	 * Queue the full rebuild. No-op unless the permalink structure embeds %category%. Deferred, never inline: the
+	 * Queue the full rebuild. No-op unless a permalink carries terms (namedTaxonomies()). Deferred, never inline: the
 	 * trigger is a translation write (reachable by a Contributor) and rebuildAll() is O(posts × languages).
 	 */
-	public function onTermRoutesChanged(): void {
-		$perm = get_option( 'permalink_structure' );
-		if ( ! is_string( $perm ) || ! str_contains( $perm, '%category%' ) ) {
+	public static function onTermRoutesChanged(): void {
+		if ( array() === array_filter( get_post_types( array( 'public' => true ) ), static fn( string $type ): bool => array() !== self::namedTaxonomies( $type ) ) ) {
 			return;
 		}
 		if ( wp_next_scheduled( self::REBUILD_EVENT ) ) {
@@ -227,6 +328,7 @@ final class RoutesCollector {
 		if ( function_exists( 'set_time_limit' ) ) {
 			@set_time_limit( 0 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, Squiz.PHP.DiscouragedFunctions.set_time_limit
 		}
+		Retry::open( Retry::ALL );
 		$ids = get_posts(
 			array(
 				'post_type'        => array_values( get_post_types( array( 'public' => true ) ) ),
@@ -234,27 +336,26 @@ final class RoutesCollector {
 				'numberposts'      => -1,
 				'fields'           => 'ids',
 				'suppress_filters' => true,
+				'cache_results'    => false, // core would keep a failed read's empty list
 			)
 		);
+		if ( MemoryState::readFailed() ) {
+			Retry::later( Retry::ALL, '' );
+			return;
+		}
 		// A suffix is decided once the whole pass has moved: the post that holds a path may
 		// leave it later in the same pass (WPML's -2 product, behind the one that held -2 until
 		// its own turn). So the pass keeps no suffix and notes who got one; those, and only
 		// those, are derived again at the end, where a suffix that still holds is kept.
 		$this->suffixed = array();
 		foreach ( $ids as $id ) {
-			$post = get_post( $id );
-			if ( $post ) {
-				$this->onSave( (int) $id, $post );
-			}
+			$this->again( (int) $id );
 			PostWalk::release( (int) $id );
 		}
 		$again          = array_keys( $this->suffixed ?? array() );
 		$this->suffixed = null;
 		foreach ( $again as $id ) {
-			$post = get_post( $id );
-			if ( $post ) {
-				$this->onSave( (int) $id, $post );
-			}
+			$this->again( (int) $id );
 			PostWalk::release( (int) $id );
 		}
 	}
@@ -284,6 +385,7 @@ final class RoutesCollector {
 			return false;
 		}
 		$wrote = false;
+		$since = MemoryState::failures();
 
 		$is_front = self::isFrontPage( $post_id );
 		// Once per POST, and only if some language asks: what WordPress serves this post
@@ -305,27 +407,33 @@ final class RoutesCollector {
 			// The static front page has no slug — its localized URL is the bare
 			// language root (/es/), never /es/<translated-slug>.
 			if ( $is_front ) {
-				$slug = '';
-				$path = '';
+				$slug    = '';
+				$path    = '';
+				$derived = '';
 			} else {
 				$source_path ??= self::sourcePath( $post );
 				$taken         = $this->takenBy( $post, $code, $previous );
 				$derived       = $this->slugFor( $post, $code );
 				$slug          = self::freeSlug( $derived, fn( string $s ): bool => $taken( $this->fullPathFor( $post, $code, $s, $source_path ) ) );
 				$path          = $this->fullPathFor( $post, $code, $slug, $source_path );
-				if ( $slug !== $derived && null !== $this->suffixed ) {
-					$this->suffixed[ $post_id ] = true;
-				} elseif ( $slug !== $derived && ! WpmlCompat::importOpen() ) {
-					update_post_meta( $post_id, self::OVERRIDES_META, self::withSlug( get_post_meta( $post_id, self::OVERRIDES_META, true ), $code, $slug ) );
-				}
+			}
+			// A read that failed looks like «no translation», «no override» or «nobody holds it»: the post keeps the
+			// address it has, and this is asked again in a minute.
+			if ( Retry::held( Retry::POST, $post_id, $since ) ) {
+				clean_object_term_cache( $post_id, $post->post_type ); // core keeps a failed read as «none»
+				wp_cache_delete( $post_id, 'post_meta' );
+				return $wrote;
+			}
+			if ( $slug !== $derived && null !== $this->suffixed ) {
+				$this->suffixed[ $post_id ] = true;
+			} elseif ( $slug !== $derived && ! WpmlCompat::importOpen() ) {
+				update_post_meta( $post_id, self::OVERRIDES_META, self::withSlug( get_post_meta( $post_id, self::OVERRIDES_META, true ), $code, $slug ) );
 			}
 			// Unchanged is not rewritten: an upsert bumps the routes cache generation,
 			// and a save that moves nothing must not invalidate every cached address.
 			if ( $previous === $path ) {
 				continue;
 			}
-			$this->routes->upsert( $post_id, $code, $slug, $path );
-			$wrote = true;
 			// The language root ('' — a page that stops being the static front page) is no
 			// address to retire: the root belongs to whichever page is the front page. Such
 			// a page wears its own address again, and a retired row naming it for this page
@@ -335,7 +443,13 @@ final class RoutesCollector {
 			} elseif ( '' === $previous ) {
 				$this->routes->unretire( $code, $path, $post_id );
 			}
+			if ( Retry::held( Retry::POST, $post_id, $since ) ) { // it does not leave an address nothing redirects from
+				return $wrote;
+			}
+			$this->routes->upsert( $post_id, $code, $slug, $path );
+			$wrote = true;
 		}
+		Retry::held( Retry::POST, $post_id, $since ); // the last write may be what failed
 		return $wrote;
 	}
 
@@ -402,15 +516,19 @@ final class RoutesCollector {
 		return 'page' === get_option( 'show_on_front' ) && is_numeric( $front ) && (int) $front === $post_id;
 	}
 
-	/** Manual override > translated (approved) title > source post_name. */
+	/** Manual override > translated (approved) title > source post_name; kept in the original, its title takes no translation. */
 	public function slugFor( \WP_Post $post, string $lang ): string {
+		$since     = MemoryState::failures();
 		$overrides = get_post_meta( $post->ID, self::OVERRIDES_META, true );
+		if ( MemoryState::failures() !== $since ) {
+			wp_cache_delete( $post->ID, 'post_meta' ); // as derive(), for an ancestor too
+		}
 		$override  = is_array( $overrides ) ? (string) ( $overrides[ $lang ] ?? '' ) : '';
 		if ( '' !== $override ) {
 			return $override;
 		}
 		$title = (string) $post->post_title;
-		$unit  = $this->extractor->unit( $title );
+		$unit  = OriginalOnly::covers( PostAbsent::POST, $post->ID ) ? null : $this->extractor->unit( $title );
 		if ( $unit ) {
 			// served() = approved AND not locked, uncached — write path: a stale
 			// memoized miss would persist the source slug (see TermRoutesCollector).
@@ -450,7 +568,14 @@ final class RoutesCollector {
 			// CPT is served under its rewrite base (/company/team/marco/) like a flat
 			// one, and the stored path must equal the visitor's URL.
 			$front = self::frontOf( $source_path, (string) get_page_uri( $post ) );
-			return '' === $front ? $path : $this->bases->localizeBase( $lang, $front, self::baseKinds( $post->post_type ) ) . '/' . $path;
+			if ( '' === $front ) {
+				return $path;
+			}
+			$front = explode( '/', $front );
+			$fixed = array() === self::namedTaxonomies( $post->post_type ) ? count( $front ) : self::fixedSegments( $post->post_type, count( $front ) );
+			$terms = array_slice( $this->termSegments( $front, $post, $lang, $fixed ), $fixed );
+			$base  = 0 === $fixed ? '' : $this->bases->localizeBase( $lang, implode( '/', array_slice( $front, 0, $fixed ) ), self::baseKinds( $post->post_type ) );
+			return implode( '/', array_filter( array_merge( array( $base ), $terms, array( $path ) ), static fn( string $segment ): bool => '' !== $segment ) );
 		}
 
 		// Non-hierarchical: rebuild from the SOURCE permalink path so static bases are in
@@ -461,33 +586,49 @@ final class RoutesCollector {
 			return $slug;
 		}
 		$segments = explode( '/', $path );
-		$idx      = array_search( $post->post_name, $segments, true );
-		if ( false !== $idx ) {
+		$idx      = self::ownSegment( $segments, $post->post_name );
+		$fixed    = null === $idx ? 0 : self::fixedSegments( $post->post_type, $idx ); // the base is no term's, though they share a word
+		$segments = $this->termSegments( $segments, $post, $lang, $fixed, $idx );
+		if ( null !== $idx ) {
 			$segments[ $idx ] = $slug;
-		}
-		// %category% support: segments that are the post's own category-chain
-		// slugs swap for their translated slugs (falling back to source).
-		$perm = get_option( 'permalink_structure' );
-		if ( 'post' === $post->post_type && is_string( $perm ) && str_contains( $perm, '%category%' ) ) {
-			$chain = $this->categoryChainSlugs( $post );
-			foreach ( $segments as $i => $segment ) {
-				if ( $i !== $idx && isset( $chain[ $segment ] ) ) {
-					$translated = $this->term_routes->pathFor( $chain[ $segment ], $lang );
-					if ( null !== $translated && '' !== $translated ) {
-						$segments[ $i ] = basename( $translated );
-					}
-				}
-			}
 		}
 		// A CPT's permastruct is <front><rewrite base>/%type%, all static, possibly several
 		// segments; `post` keeps the leading-base-only swap below (its structure may carry
 		// %category% or dates, and its front is one base).
 		if ( 'post' !== $post->post_type && is_int( $idx ) && $idx > 0 ) {
-			$front = $this->bases->localizeBase( $lang, implode( '/', array_slice( $segments, 0, $idx ) ), self::baseKinds( $post->post_type ) );
-			$tail  = implode( '/', array_filter( array_slice( $segments, $idx ), static fn( string $segment ): bool => '' !== $segment ) );
+			$front = $this->bases->localizeBase( $lang, implode( '/', array_slice( $segments, 0, $fixed ) ), self::baseKinds( $post->post_type ) );
+			$tail  = implode( '/', array_filter( array_slice( $segments, $fixed ), static fn( string $segment ): bool => '' !== $segment ) );
 			return trim( $front . '/' . $tail, '/' );
 		}
 		return $this->bases->localizePath( $lang, implode( '/', array_filter( $segments, static fn( string $segment ): bool => '' !== $segment ) ), array( UrlBases::FRONT ) );
+	}
+
+	/**
+	 * Which segment is the post's own slug: the last that reads like it, for its base or its term may share the word.
+	 *
+	 * @param string[] $segments
+	 */
+	public static function ownSegment( array $segments, string $slug ): ?int {
+		$at = array_keys( $segments, $slug, true );
+		return array() === $at ? null : (int) end( $at );
+	}
+
+	/**
+	 * Segments from $from on that are the slugs of the post's own terms, where the permalink names a taxonomy
+	 * (`/%category%/`, `/show/%type-of-show%/`), as the terms' translated slugs.
+	 *
+	 * @param string[] $segments
+	 * @return string[]
+	 */
+	private function termSegments( array $segments, \WP_Post $post, string $lang, int $from, ?int $own = null ): array {
+		$chain = $this->termChainSlugs( $post );
+		foreach ( array() === $chain ? array() : $segments as $i => $segment ) {
+			$path = $i >= $from && $i !== $own && isset( $chain[ $segment ] ) ? (string) $this->term_routes->pathFor( $chain[ $segment ], $lang ) : '';
+			if ( '' !== $path ) {
+				$segments[ $i ] = basename( $path );
+			}
+		}
+		return $segments;
 	}
 
 	/**
@@ -529,22 +670,58 @@ final class RoutesCollector {
 	}
 
 	/**
-	 * The post's category slugs INCLUDING every ancestor (a %category% permalink
+	 * The slugs of the post's terms its permalink may carry, INCLUDING every ancestor (a `%category%` permalink
 	 * carries the whole parent/child chain), keyed slug => term_id.
 	 *
 	 * @return array<string,int>
 	 */
-	private function categoryChainSlugs( \WP_Post $post ): array {
+	private function termChainSlugs( \WP_Post $post ): array {
 		$out = array();
-		foreach ( get_the_category( $post->ID ) as $term ) {
-			$out[ (string) $term->slug ] = (int) $term->term_id;
-			foreach ( get_ancestors( $term->term_id, 'category', 'taxonomy' ) as $ancestor_id ) {
-				$ancestor = get_term( (int) $ancestor_id );
-				if ( $ancestor instanceof \WP_Term ) {
-					$out[ (string) $ancestor->slug ] = (int) $ancestor->term_id;
+		foreach ( self::namedTaxonomies( $post->post_type ) as $taxonomy ) {
+			$terms = get_the_terms( $post->ID, $taxonomy );
+			foreach ( is_array( $terms ) ? $terms : array() as $term ) {
+				$out[ (string) $term->slug ] = (int) $term->term_id;
+				foreach ( get_ancestors( $term->term_id, $taxonomy, 'taxonomy' ) as $ancestor_id ) {
+					$ancestor = get_term( (int) $ancestor_id );
+					if ( $ancestor instanceof \WP_Term ) {
+						$out[ (string) $ancestor->slug ] = (int) $ancestor->term_id;
+					}
 				}
 			}
 		}
 		return $out;
+	}
+
+	/**
+	 * The taxonomies whose terms a type's permalink carries: `%category%` in Settings → Permalinks for posts, and
+	 * `%its-taxonomy%` in a type's own permastruct (WooCommerce's `%product_cat%`, Custom Post Type Permalinks).
+	 *
+	 * @return list<string>
+	 */
+	public static function namedTaxonomies( string $post_type ): array {
+		$struct = self::struct( $post_type );
+		if ( ! str_contains( $struct, '%' ) ) {
+			return array();
+		}
+		return array_values( array_filter( 'post' === $post_type ? array( 'category' ) : get_object_taxonomies( $post_type ), static fn( string $t ): bool => str_contains( $struct, '%' . $t . '%' ) ) );
+	}
+
+	/**
+	 * A type's permalink as registered, with its tags. Custom Post Type Permalinks writes the base itself as one,
+	 * `%<type>_slug%`: the base is put back, which may name a taxonomy too (`shows/%kind%`).
+	 */
+	public static function struct( string $post_type ): string {
+		global $wp_rewrite;
+		$struct = 'post' === $post_type ? get_option( 'permalink_structure' ) : ( $wp_rewrite->extra_permastructs[ $post_type ]['struct'] ?? '' );
+		$rule   = get_post_type_object( $post_type )?->rewrite;
+		$base   = is_array( $rule ) && is_string( $rule['slug'] ?? null ) ? trim( $rule['slug'], '/' ) : '';
+		return is_string( $struct ) ? str_replace( '%' . $post_type . '_slug%', $base, $struct ) : '';
+	}
+
+	/** How many of the segments before the slug (at $at) are the type's front and base: those before the first tag. */
+	public static function fixedSegments( string $post_type, int $at ): int {
+		$struct = self::struct( $post_type );
+		$head   = trim( (string) preg_replace( '#/+#', '/', (string) strstr( $struct, '%', true ) ), '/' );
+		return '' === $head ? ( str_contains( $struct, '%' ) ? 0 : $at ) : min( $at, substr_count( $head, '/' ) + 1 );
 	}
 }

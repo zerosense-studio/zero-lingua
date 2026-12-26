@@ -51,6 +51,9 @@ final class Plan {
 	/** @var array<int,array<string,int>> original post id => lang => texts paired by length */
 	private array $length_pages = array();
 
+	/** @var array<int,array<string,int>> the same, of the texts nothing paired: to translate */
+	private array $unpaired_pages = array();
+
 	/** @var array<int,array<string,array{mine:list<mixed>,langs:array<string,list<mixed>>}>> original post id => meta key => its values and each copy's (perLanguage()) */
 	private array $lang_values = array();
 
@@ -91,8 +94,23 @@ final class Plan {
 	 */
 	private array $presence = array();
 
+	/** @var array<int,list<string>> term id => the languages WPML had it in, where not in every one */
+	private array $term_presence = array();
+
 	/** @var array<string,array<string,array<string,string>>> hash => lang => slot => target skeleton (menus & Bricks) */
 	private array $slotted = array();
+
+	/** @var array<string,array<string,array<string,true>>> hash => lang => a text some place of WPML's has that no slot holds */
+	private array $placeless = array();
+
+	/** @var list<array{0:string,1:string,2:string}> hash, language, the title a copied file has where its alt speaks (media()) */
+	private array $file_titles = array();
+
+	/** @var array<string,int> hash|copy => how many times its body has said it (pair()) */
+	private array $said = array();
+
+	/** Where a post's own words for a text go, by channel: read by the page before the shared translation (ServingReader). */
+	private const PLACES = array( 'title' => 'title', 'excerpt' => 'excerpt', 'content' => '#', 'fields' => 'field' );
 
 	public function __construct(
 		private readonly Source $wpml,
@@ -138,6 +156,7 @@ final class Plan {
 			'media'     => $this->media(),
 			'terms'     => $this->terms(),
 			'menus'     => $this->menus(),
+			'original_only' => $this->originalOnly(),
 		);
 		$this->sameAsVariants();
 		$report['conflicts']  = $this->conflicts();
@@ -147,6 +166,7 @@ final class Plan {
 		$report['strings']    = $this->strings();
 		$report['options']    = $this->options();
 		$report['unresolved'] = $this->unresolvedSummary();
+		$report['to_translate'] = self::pages( $this->unpaired_pages );
 		// WPML's language switchers the `switchers` step replaces, and the ones it leaves to a person.
 		$report['switchers']  = ( new Switchers() )->plan();
 		$report['asks_wpml']  = \ZeroLingua\Compat\BridgeScan::stored(); // the site's own code, before the close turns WPML off
@@ -254,6 +274,7 @@ final class Plan {
 					$this->post_slugs[ $original->ID ][ $member['lang'] ] = is_scalar( $slug_val ) ? (string) $slug_val : '';
 
 					$post_fields = PlanContentTexts::postFields( $original->ID, $fields, $modes );
+					$post_fields = array_merge( $post_fields, PlanContentTexts::ownFields( $original->ID, $copy->ID, $post_fields, fn( string $text ): bool => null !== $this->extractor->unit( $text ) ) );
 					$unpaired    = 0;
 					foreach ( $this->channels( $original, $copy, $post_fields ) as $channel => $aligned ) {
 						// A leftover that is not text (a number, a flag, an empty setting) is
@@ -273,13 +294,14 @@ final class Plan {
 							$stats['elementor_by_position'] += (int) ( $aligned['by_position'] ?? 0 );
 						}
 						$unpaired += count( $aligned['source_only'] );
-						$by_length = ! empty( $aligned['by_length'] );
-						if ( $by_length && array() !== $aligned['pairs'] ) {
-							$stats['paired_by_length']                                 += count( $aligned['pairs'] );
-							$this->length_pages[ $original->ID ][ $member['lang'] ] = count( $aligned['pairs'] );
+						$near      = ! empty( $aligned['by_length'] ) ? count( $aligned['pairs'] ) : count( array_column( $aligned['pairs'], 'by_length' ) );
+						if ( $near > 0 ) {
+							$stats['paired_by_length']                              += $near;
+							$this->length_pages[ $original->ID ][ $member['lang'] ] = $near + ( $this->length_pages[ $original->ID ][ $member['lang'] ] ?? 0 );
 						}
 						foreach ( $aligned['pairs'] as $pair ) {
-							$slot = '';
+							$slot = self::PLACES[ $channel ] ?? '';
+							$slot = '' === $slot ? '' : 'post:' . $original->ID . ':' . $slot;
 							if ( 'bricks' === $channel || 'elementor' === $channel ) {
 								$el_id = explode( '|', (string) $pair['key'], 2 )[0];
 								if ( '' !== $el_id && ! str_starts_with( $el_id, '#' ) ) {
@@ -288,7 +310,7 @@ final class Plan {
 										: \ZeroLingua\Elementor\Documents::elementSlot( $original->ID, $el_id );
 								}
 							}
-							$verdict = $this->pair( $pair, $member['lang'], $copy->ID, $by_length, $slot, (string) $group['original']['lang'] );
+							$verdict = $this->pair( $pair, $member['lang'], $copy->ID, ! empty( $aligned['by_length'] ) || ! empty( $pair['by_length'] ), $slot, (string) $group['original']['lang'] );
 							if ( 'translation' === $verdict || 'lost_mark' === $verdict ) {
 								++$stats['translations'];
 								++$stats['by_channel'][ $channel ]['translations'];
@@ -319,6 +341,8 @@ final class Plan {
 					}
 					if ( 0 === $unpaired ) {
 						++$stats['copies_fully_paired'];
+					} else {
+						$this->unpaired_pages[ $original->ID ][ $member['lang'] ] = $unpaired;
 					}
 					$this->perLanguage( $original, $copy, $post_fields, $member['lang'] );
 				}
@@ -409,7 +433,7 @@ final class Plan {
 	 * Every place a text can live in a post, paired between original and copy.
 	 *
 	 * @param list<string> $fields meta keys WPML translates
-	 * @return array<string,array{pairs:list<array{key:string,source:string,target:string}>,source_only:array<int|string,string>,target_only:array<int|string,string>,by_position?:int,by_length?:bool}>
+	 * @return array<string,array{pairs:list<array{key:string,source:string,target:string,by_length?:true}>,source_only:array<int|string,string>,target_only:array<int|string,string>,by_position?:int,by_length?:bool}>
 	 */
 	private function channels( \WP_Post $original, \WP_Post $copy, array $fields ): array {
 		$out = array();
@@ -429,10 +453,15 @@ final class Plan {
 			$out['content'] = Align::byShape( self::contentTexts( (string) $original->post_content ), self::contentTexts( (string) $copy->post_content ) );
 		}
 
+		$seo = \ZeroLingua\Seo\SeoPlugin::active();
+		if ( null !== $seo && array() === array_filter( array_intersect( $seo->metaKeys, $fields ), static fn( string $k ): bool => ! str_starts_with( $k, '_' ) ) ) {
+			$out['seo'] = PlanContentTexts::seo( $seo, $original->ID, $copy->ID );
+		}
+
 		$source = array();
 		$target = array();
 		foreach ( $fields as $key ) {
-			if ( str_starts_with( $key, '_' ) ) {
+			if ( str_starts_with( $key, '_' ) || \ZeroLingua\Frontend\DynamicFields::isNoTextMeta( 'meta', $key ) ) {
 				continue;
 			}
 			$raw_mine       = get_post_meta( $original->ID, $key, false );
@@ -505,7 +534,7 @@ final class Plan {
 	 * @param bool                                           $by_length paired by Align::byLength(): served unreviewed
 	 * @return string `skip` (source is not text), `not_text`, `same`, `lost_mark` (written unreviewed), `translation`
 	 */
-	private function pair( array $pair, string $lang, int $copy_id, bool $by_length = false, string $slot = '', string $source_lang = '' ): string {
+	private function pair( array $pair, string $lang, int|string $copy_id, bool $by_length = false, string $slot = '', string $source_lang = '' ): string {
 		$source = $this->extractor->unit( $pair['source'] );
 		if ( null === $source ) {
 			return 'skip';
@@ -519,8 +548,16 @@ final class Plan {
 		if ( '' !== $source_lang ) {
 			$this->source_langs[ $hash ] ??= $source_lang;
 		}
+		if ( str_ends_with( $slot, ':#' ) ) { // the body's: which time the page says it, as the page counts them
+			$nth  = $this->said[ $hash . '|' . $copy_id ] = ( $this->said[ $hash . '|' . $copy_id ] ?? 0 ) + 1;
+			$slot = substr( $slot, 0, -1 ) . $nth;
+		}
+		$text = (string) $target['skeleton'];
 		if ( '' !== $slot && '' !== \ZeroLingua\Store\Gates::slotContext( $slot ) ) {
-			$this->slotted[ $hash ][ $lang ][ $slot ] = (string) $target['skeleton'];
+			$this->slotted[ $hash ][ $lang ][ $slot ] ??= $text;
+		}
+		if ( ( $this->slotted[ $hash ][ $lang ][ $slot ] ?? null ) !== $text ) {
+			$this->placeless[ $hash ][ $lang ][ $text ] = true;
 		}
 		if ( $target['skeleton'] === $source['skeleton'] ) {
 			$this->same[ $hash ][ $lang ][] = (string) $copy_id;
@@ -596,6 +633,16 @@ final class Plan {
 		return $this->slotted;
 	}
 
+	/** @return list<array{0:string,1:string,2:string}> hash, language, a file's own title: set aside, never served (media()) */
+	public function fileTitles(): array {
+		return $this->file_titles;
+	}
+
+	/** @return list<string> the texts some place of WPML's had that cannot keep words of its own: a term, a menu label, an image's caption */
+	public function placeless( string $hash, string $lang ): array {
+		return array_map( 'strval', array_keys( $this->placeless[ $hash ][ $lang ] ?? array() ) );
+	}
+
 	/** @return array<int,array<string,array<string,list<mixed>>>> original post id => meta key => lang => its values (langValue()) */
 	public function langValues(): array {
 		$originals = array(); // kind => an original with copies => their type
@@ -640,6 +687,37 @@ final class Plan {
 		return $out;
 	}
 
+	/** The copies that brought this text, by name: «About us (1217)»; a text of the theme or a plugin has none. */
+	public function pagesOf( string $hash, string $lang, string $text ): string {
+		$variants = $this->translations[ $hash ][ $lang ] ?? array();
+		$ids      = array_unique( $variants[ $text ] ?? array_merge( array(), ...array_values( $variants ) ) );
+		return array() === $ids ? 'theme or plugin text' : implode( ', ', array_map( array( PlanContentTexts::class, 'copyName' ), array_slice( $ids, 0, 6 ) ) );
+	}
+
+	/** A text's first words, without tags. Pure. */
+	public static function words( string $text ): string {
+		$plain = trim( (string) preg_replace( '/\s+/u', ' ', wp_strip_all_tags( $text ) ) );
+		return '«' . mb_substr( $plain, 0, 60 ) . ( mb_strlen( $plain ) > 60 ? '…' : '' ) . '»';
+	}
+
+	/**
+	 * Was a picture's text left whole in more pictures than it was cut in («Foto: Alejandro» once, «Foto: Alejandro
+	 * Ardila» 25 times)? Then the whole one is the translation: a photo credit is the same in every language.
+	 */
+	public function wholeCaption( string $hash, string $lang ): bool {
+		$source   = $this->sources[ $hash ] ?? '';
+		$variants = array_map( 'array_unique', $this->translations[ $hash ][ $lang ] ?? array() ); // a picture says it in its title and its caption
+		$pictures = fn( array $ids ): array => array_filter( $ids, fn( string $id ): bool => 'attachment' === ( $this->alias_types['post'][ $id ] ?? '' ) );
+		$whole    = count( $pictures( $variants[ $source ] ?? array() ) );
+		unset( $variants[ $source ] );
+		foreach ( $variants as $text => $ids ) {
+			if ( ! str_contains( $source, (string) $text ) || count( $ids ) >= $whole || $pictures( $ids ) !== $ids ) {
+				return false;
+			}
+		}
+		return array() !== $variants;
+	}
+
 	/** Was every pair that brought this text, as a translation, paired by length (Align::byLength())? */
 	public function byLength( string $hash, string $lang, string $text ): bool {
 		return $this->by_length[ $hash ][ $lang ][ $text ] ?? false;
@@ -651,9 +729,17 @@ final class Plan {
 	 * @return list<string>
 	 */
 	public function lengthPages(): array {
+		return self::pages( $this->length_pages, 'pairs: ' );
+	}
+
+	/**
+	 * @param array<int,array<string,int>> $pages original id => language => how many texts
+	 * @return list<string>
+	 */
+	private static function pages( array $pages, string $what = '' ): array {
 		$out = array();
-		foreach ( $this->length_pages as $id => $langs ) {
-			$out[] = sprintf( '%s (%d), pairs: %s', get_the_title( $id ), $id, implode( ', ', array_map( static fn( string $l, int $n ): string => "{$l} {$n}", array_keys( $langs ), $langs ) ) );
+		foreach ( $pages as $id => $langs ) {
+			$out[] = sprintf( '%s (%d), %s%s', get_the_title( $id ), $id, $what, implode( ', ', array_map( static fn( string $l, int $n ): string => "{$l} {$n}", array_keys( $langs ), $langs ) ) );
 		}
 		return $out;
 	}
@@ -683,6 +769,36 @@ final class Plan {
 	/** @return array<int,array<string,string>> canonical post id => lang => the copy's slug */
 	public function postSlugs(): array {
 		return $this->post_slugs;
+	}
+
+	/**
+	 * What WPML did not translate, and has no translations of (Seo\OriginalOnly's keys): the public types and
+	 * taxonomies with something in them. Its own four it always translates unless it says otherwise.
+	 *
+	 * @return list<string>
+	 */
+	public function originalOnly(): array {
+		$out  = array();
+		$sure = array( 'post:post', 'post:page', 'tax:category', 'tax:post_tag' );
+		foreach ( array_column( \ZeroLingua\Core\SiteOptions::originalOnlyChoices(), 'key' ) as $key ) {
+			[ $group, $name ] = explode( ':', $key, 2 );
+			$mode             = 'post' === $group ? $this->wpml->postTypeMode( $name ) : $this->wpml->taxonomyMode( $name );
+			if ( 0 !== $mode || in_array( $key, $sure, true ) ) {
+				continue;
+			}
+			$groups = $this->wpml->groups( 'post' === $group ? 'post_' : 'tax_' )[ $name ] ?? array();
+			$copied = array_filter( $groups, static fn( array $g ): bool => array() !== $g['copies'] );
+			$any    = 'post' === $group ? get_posts( array( 'post_type' => $name, 'post_status' => 'any', 'numberposts' => 1, 'fields' => 'ids', 'suppress_filters' => true ) ) : get_terms( array( 'taxonomy' => $name, 'hide_empty' => false, 'number' => 1, 'fields' => 'ids', 'suppress_filter' => true ) );
+			if ( array() === $copied && is_array( $any ) && array() !== $any ) {
+				$out[] = $key;
+			}
+		}
+		return $out;
+	}
+
+	/** @return array<int,list<string>> term id => the only languages it exists in */
+	public function termPresence(): array {
+		return $this->term_presence;
 	}
 
 	/** @return array<int,array{langs:?list<string>,written_in:string,why:string}> post id => where it exists and what it is written in */
@@ -738,6 +854,14 @@ final class Plan {
 					'title'   => array( (string) $original->post_title, (string) $copy->post_title ),
 					'caption' => array( (string) $original->post_excerpt, (string) $copy->post_excerpt ),
 				);
+				// One text as alt and title is what the alt says: a visitor reads it, the title is the library's.
+				if ( $pairs['title'][0] === $pairs['alt'][0] && '' !== $pairs['alt'][1] ) {
+					[ $mine, $its ] = array_map( array( $this->extractor, 'unit' ), $pairs['title'] );
+					if ( null !== $mine && null !== $its && ! in_array( $pairs['title'][1], $pairs['alt'], true ) ) {
+						$this->file_titles[] = array( (string) $mine['hash'], $member['lang'], (string) $its['skeleton'] );
+					}
+					unset( $pairs['title'] );
+				}
 				foreach ( $pairs as $what => $texts ) {
 					$verdict = $this->pair( array( 'key' => $what, 'source' => $texts[0], 'target' => $texts[1] ), $member['lang'], $copy->ID, false, '', (string) $group['original']['lang'] );
 					if ( 'translation' === $verdict || 'lost_mark' === $verdict ) {
@@ -754,6 +878,7 @@ final class Plan {
 	/** @return array<string,mixed> */
 	private function terms(): array {
 		$default = $this->wpml->defaultLanguage();
+		$active  = array_column( $this->wpml->languages(), 'code' );
 		$out     = array();
 		$copies  = array_diff_key( $this->aliases['post'] ?? array(), array_filter( $this->alias_types['post'] ?? array(), static fn( string $t ): bool => 'attachment' === $t ) );
 		foreach ( $this->wpml->groups( 'tax_' ) as $taxonomy => $groups ) {
@@ -774,6 +899,10 @@ final class Plan {
 				}
 				if ( $group['original']['lang'] !== $default ) {
 					$this->note( 'original_not_default_language', array( 'type' => 'tax:' . $taxonomy, 'id' => $original->term_id, 'lang' => $group['original']['lang'], 'title' => $original->name ) );
+				}
+				$langs = array_values( array_unique( array_merge( array( (string) $group['original']['lang'] ), array_column( $group['copies'], 'lang' ) ) ) );
+				if ( Source::MODE_TRANSLATE === $stats['mode'] && ! str_starts_with( $taxonomy, 'pa_' ) && 'translation_priority' !== $taxonomy && array() !== array_diff( $active, $langs ) ) {
+					$this->term_presence[ $original->term_id ] = $langs; // not an attribute's: a variation is chosen by it
 				}
 				foreach ( $group['copies'] as $member ) {
 					$copy = self::termByTaxonomyId( $member['id'] );
@@ -798,7 +927,7 @@ final class Plan {
 						'description' => array( (string) $original->description, (string) $copy->description ),
 					);
 					foreach ( $pairs as $what => $texts ) {
-						$verdict = $this->pair( array( 'key' => $what, 'source' => $texts[0], 'target' => $texts[1] ), $member['lang'], $copy->term_id, false, '', (string) $group['original']['lang'] );
+						$verdict = $this->pair( array( 'key' => $what, 'source' => $texts[0], 'target' => $texts[1] ), $member['lang'], 'term ' . $copy->term_id, false, '', (string) $group['original']['lang'] );
 						if ( 'translation' === $verdict || 'lost_mark' === $verdict ) {
 							++$stats[ $what . '_translations' ];
 						}
@@ -806,7 +935,7 @@ final class Plan {
 					// Each copy keeps its own term meta (Slim SEO's `slim_seo` title and description
 					// among them), paired by path as the collector reads the original's.
 					foreach ( Align::byKey( PlanContentTexts::termFields( $original->term_id ), PlanContentTexts::termFields( $copy->term_id ) )['pairs'] as $pair ) {
-						$verdict = $this->pair( $pair, $member['lang'], $copy->term_id, false, '', (string) $group['original']['lang'] );
+						$verdict = $this->pair( $pair, $member['lang'], 'term ' . $copy->term_id, false, '', (string) $group['original']['lang'] );
 						$stats['field_translations'] += (int) ( 'translation' === $verdict || 'lost_mark' === $verdict );
 					}
 				}
@@ -862,7 +991,7 @@ final class Plan {
 				if ( null !== $group['original'] && $member !== $group['original'] ) {
 					$source = $labels[ $group['original']['lang'] ] ?? null;
 					foreach ( null === $source ? array() : Align::byPosition( $source, $labels[ $member['lang'] ] )['pairs'] as $pair ) {
-						$this->pair( $pair, $member['lang'], $menu->term_id, false, $orig_slots[ (int) $pair['key'] ] ?? '', (string) $group['original']['lang'] );
+						$this->pair( $pair, $member['lang'], 'term ' . $menu->term_id, false, $orig_slots[ (int) $pair['key'] ] ?? '', (string) $group['original']['lang'] );
 					}
 				}
 				$row[ $member['lang'] ] = array(
@@ -912,23 +1041,28 @@ final class Plan {
 		$count    = 0;
 		$examples = array();
 		$rows     = 0;
+		$own      = 0;
 		foreach ( $this->translations as $hash => $langs ) {
 			foreach ( $langs as $lang => $variants ) {
 				++$rows;
 				if ( count( $variants ) < 2 ) {
 					continue;
 				}
+				if ( count( array_intersect_key( $variants, $this->placeless[ $hash ][ $lang ] ?? array() ) ) < 2 ) {
+					++$own; // each page keeps its own (ImportAside::writeSlots())
+					continue;
+				}
 				++$count;
 				if ( count( $examples ) < self::EXAMPLES ) {
 					$shown = array();
 					foreach ( $variants as $text => $ids ) {
-						$shown[] = array( 'text' => mb_substr( (string) $text, 0, 120 ), 'in' => array_slice( array_unique( $ids ), 0, 6 ) );
+						$shown[] = array( 'text' => mb_substr( (string) $text, 0, 120 ), 'in' => array_slice( array_unique( $ids ), 0, 6 ), 'pages' => $this->pagesOf( (string) $hash, (string) $lang, (string) $text ) );
 					}
 					$examples[] = array( 'source' => mb_substr( $this->sources[ $hash ], 0, 120 ), 'lang' => $lang, 'variants' => $shown );
 				}
 			}
 		}
-		return array( 'memory_rows' => $rows, 'sources' => count( $this->translations ), 'conflicting_rows' => $count, 'examples' => $examples );
+		return array( 'memory_rows' => $rows, 'sources' => count( $this->translations ), 'conflicting_rows' => $count, 'own_rows' => $own, 'examples' => $examples );
 	}
 
 	// --------------------------------------------------------------- aliases ==

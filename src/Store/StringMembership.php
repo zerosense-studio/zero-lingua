@@ -47,7 +47,11 @@ final class StringMembership {
 			$wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE post_id = %d AND hash IN ({$in})", array_merge( array( $post_id ), $leaving ) ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- one %s per hash
 		}
 		if ( array() === $coming ) {
-			return array() !== $leaving; // the same set: nothing written, nothing the owners memo holds has moved
+			if ( array() !== $leaving ) {
+				ServingPack::bump();
+				return true;
+			}
+			return false; // the same set: nothing written, nothing the owners memo holds has moved
 		}
 		$rows   = array();
 		$values = array();
@@ -58,6 +62,7 @@ final class StringMembership {
 		}
 		$sql = "INSERT IGNORE INTO {$table} (hash, post_id) VALUES " . implode( ', ', $rows );
 		$wpdb->query( $wpdb->prepare( $sql, $values ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+		ServingPack::bump();
 		return true;
 	}
 
@@ -98,6 +103,7 @@ final class StringMembership {
 		}
 		$sql = "INSERT IGNORE INTO {$table} (hash, post_id) VALUES " . implode( ', ', $rows );
 		$wpdb->query( $wpdb->prepare( $sql, $values ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery
+		ServingPack::bump();
 	}
 
 	/** Drop all membership rows for a post (on trash / delete). */
@@ -109,7 +115,11 @@ final class StringMembership {
 	private function dropPost( int $post_id ): int|false {
 		global $wpdb;
 		$wpdb->query( $wpdb->prepare( 'UPDATE ' . Schema::strings() . ' s JOIN ' . Schema::stringPost() . ' m ON m.hash = s.hash SET s.updated_at = NOW() WHERE m.post_id = %d AND s.is_global = 0', $post_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery
-		return $wpdb->delete( Schema::stringPost(), array( 'post_id' => $post_id ), array( '%d' ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$gone = $wpdb->delete( Schema::stringPost(), array( 'post_id' => $post_id ), array( '%d' ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		if ( false === $gone || $gone > 0 ) {
+			ServingPack::bump();
+		}
+		return $gone;
 	}
 
 	/** Every tombstone's age counts from now: the upgrade that brought the orphan prune (L27003). */
@@ -154,7 +164,11 @@ final class StringMembership {
 	public function forgetDeletedPosts(): int {
 		global $wpdb;
 		$table = Schema::stringPost();
-		return (int) $wpdb->query( "DELETE sp FROM {$table} sp LEFT JOIN {$wpdb->posts} p ON p.ID = sp.post_id WHERE p.ID IS NULL" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery
+		$gone = (int) $wpdb->query( "DELETE sp FROM {$table} sp LEFT JOIN {$wpdb->posts} p ON p.ID = sp.post_id WHERE p.ID IS NULL" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery
+		if ( $gone > 0 ) {
+			ServingPack::bump();
+		}
+		return $gone;
 	}
 
 	/**
@@ -177,6 +191,7 @@ final class StringMembership {
 		if ( false === $wpdb->delete( $table, array( 'hash' => $from ), array( '%s' ) ) ) {
 			return null;
 		}
+		ServingPack::bump();
 		return count( $posts );
 	}
 

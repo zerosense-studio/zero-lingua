@@ -109,7 +109,7 @@ final class CachePurge {
 			}
 		}
 		$hash_list = array_values( array_filter( (array) $hashes, 'is_string' ) );
-		if ( empty( $ids ) || ! empty( $this->tm->ownership()->unownedHashes( $hash_list ) ) ) {
+		if ( empty( $ids ) || \ZeroLingua\Live\LiveTexts::holdsAny( $hash_list ) || ! empty( $this->tm->ownership()->unownedHashes( $hash_list ) ) ) {
 			$this->purgeAll();
 			return;
 		}
@@ -181,6 +181,7 @@ final class CachePurge {
 	 * where a long process purges as it goes (flushNow()).
 	 */
 	public static function flush(): void {
+		\ZeroLingua\Store\ServingPack::settle(); // A visit after the purge must not store a page from an old pack.
 		[ $all_map, $urls_map ] = array( self::$all_by_blog, self::$urls_by_blog );
 		self::$all_by_blog      = array();
 		self::$urls_by_blog     = array();

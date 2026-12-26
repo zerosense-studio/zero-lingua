@@ -15,6 +15,13 @@ final class ClassicContent {
 	/** Tags whose inner HTML is one unit each — the set GutenbergFormat targets for core blocks. */
 	private const UNIT_TAGS = 'p|h[1-6]|li|blockquote|figcaption|caption|td|th|dt|dd|summary';
 
+	/** O(1) lookup set mirroring UNIT_TAGS (`h[1-6]` expanded). */
+	private const UNIT_TAG_SET = array(
+		'p' => true, 'h1' => true, 'h2' => true, 'h3' => true, 'h4' => true, 'h5' => true, 'h6' => true,
+		'li' => true, 'blockquote' => true, 'figcaption' => true, 'caption' => true,
+		'td' => true, 'th' => true, 'dt' => true, 'dd' => true, 'summary' => true,
+	);
+
 	/** Block-level tags that only break a run of text; they are never a unit themselves. */
 	private const BREAK_TAGS = 'ul|ol|table|thead|tbody|tfoot|tr|div|section|article|aside|header|footer|nav|figure|details|address|hr|form|fieldset|main';
 
@@ -46,15 +53,12 @@ final class ClassicContent {
 	 * @return string[]
 	 */
 	public static function unitTags(): array {
-		$out = array();
-		foreach ( explode( '|', self::UNIT_TAGS ) as $tag ) {
-			if ( 'h[1-6]' === $tag ) {
-				array_push( $out, 'h1', 'h2', 'h3', 'h4', 'h5', 'h6' );
-				continue;
-			}
-			$out[] = $tag;
-		}
-		return $out;
+		return array_keys( self::UNIT_TAG_SET );
+	}
+
+	/** O(1) membership test for a lowercase tag name against UNIT_TAGS. */
+	public static function isUnitTag( string $tag ): bool {
+		return isset( self::UNIT_TAG_SET[ $tag ] );
 	}
 
 	/**

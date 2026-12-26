@@ -124,7 +124,7 @@ final class Lock {
 			return '1' === (string) $free;
 		}
 		$at = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::row( $stem ) ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-		return null === $at || time() - (int) $at > $stale;
+		return null === $at ? '' === (string) ( $wpdb->last_error ?? '' ) : time() - (int) $at > $stale; // unread is not free
 	}
 
 	/** Can this connection hold a second named lock without dropping the first? MySQL 5.7.5+, MariaDB 10.0.2+. */

@@ -133,7 +133,7 @@ final class ParagraphPieces {
 		}
 		$rows = array();
 		$out  = array();
-		if ( is_string( $post->post_content ) && '' !== $post->post_content ) {
+		if ( is_string( $post->post_content ) && '' !== $post->post_content && str_contains( $post->post_content, 'wp:etch/' ) ) {
 			$this->walk( parse_blocks( $post->post_content ), $post_id, new EtchParagraph( $this->extractor ), $out );
 		}
 		foreach ( $out as $occurrence ) {

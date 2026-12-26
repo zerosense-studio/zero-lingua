@@ -29,6 +29,7 @@ zero_lingua_languages();            // [ [ 'code'=>'de', 'name'=>'Deutsch',
                                     //     'locale'=>'de_DE', 'default'=>false ], … ]
 zero_lingua_text( 'Read more' );    // 'Mehr erfahren' — a string that lives in PHP
 zero_lingua_text( 'Read more', 'my-theme' );  // the same, registered under a group of yours (0.9)
+zero_lingua_register_texts( array( 'Read more', 'Book now' ), 'my-theme' ); // declare a batch on init, O(1) when warm
 zero_lingua_get_translation( $field, 'en' );  // stored translation or null — registers nothing
 zero_lingua_get_translation( 'Pay now', 'ca', 'my-plugin' ); // …of a string registered under a group (0.9)
 zero_lingua_permalink( $post_id, 'en' );      // the URL served in that language, or null
@@ -132,6 +133,33 @@ echo esc_html( zero_lingua_text( 'Read more' ) );
   the sweep, and counts against the same ceiling of 500. Without a group (`''`, the
   default) nothing changes. Served from the same one-query-per-language load as the
   corrections below.
+
+### `zero_lingua_register_texts()` — declare static PHP strings in bulk
+
+When a plugin or theme declares its static strings up front on `init` or `admin_init`
+(before rendering them, or for strings read later via `zero_lingua_get_translation()`),
+calling `zero_lingua_text()` in a loop parses every string and triggers translation
+lookups whose return value is discarded. `zero_lingua_register_texts()` registers a
+batch without translating:
+
+```php
+add_action( 'init', static function (): void {
+    zero_lingua_register_texts(
+        array( 'Book now', 'Delivery time', 'Allergens' ),
+        'my-plugin'
+    );
+} );
+```
+
+- **O(1) on warm requests.** The batch signature is cached in a bounded autoloaded option
+  (`zl_code_batches`, cap 64); once registered, subsequent requests (including
+  `admin-ajax.php`) verify one signature and return immediately with zero extraction,
+  zero `TextGate` lookups and zero database queries.
+- **Same registration semantics as `zero_lingua_text()`.** With a `$group`, strings are
+  stamped `REGISTERED` and never retired by the sweep; without a group (`''`), they enter
+  the code-string index and refresh their sighting every 30 days (well inside the 90-day
+  grace period). Non-string and empty entries are ignored, and passing literals (never
+  dynamic variables) still applies.
 
 ### Corrected texts of plugins and themes (gettext, 0.9)
 
@@ -351,6 +379,10 @@ under it. It also stops being owed work there: completeness, the AI queue and th
 verbs skip it (`not_in_language`, `docs/SELECTOR-CONTRACT.md`). The same box says which
 language the text is **written in** (`_zl_written_in`; nothing means the default), and that
 language is never owed a translation either (`written_in`).
+
+A whole post type or taxonomy the owner keeps in the original (Settings → content, 1.0) owes nothing in
+any language (`original_only`), and stays in every listing, menu and loop. `zero_lingua_post_languages()`
+still answers every language: it is shown in all of them. Search engines get the original alone.
 
 **Enabled, not live:** this says what the post IS; intersect with `zero_lingua_languages()`
 for what the public sees today, or ask `zero_lingua_permalink()`, which answers `null` for
@@ -975,6 +1007,7 @@ words must stay as written in it too.
 | Hook | Args | What it changes |
 |---|---|---|
 | `zero_lingua/translation_allowed_html` | `array $allowed` (from `wp_kses_allowed_html('post')`) | ⚠️ **Security boundary.** Every served translation passes `wp_kses` with this allowlist — body text, menu labels, term names, site identity, loop fields, dynamic fields and component attributes all funnel through one sink. Widening it widens what a lower-trust translator, an import or an AI response can inject into every page. Widen it for a specific element, never wholesale. |
+| `zero_lingua/live_answers` | `string[] $fields`, `string $key` | **The fields of an AJAX or REST answer served in the page's language** (1.0, `Live\LiveTexts::fieldsOf()`). `$key` is `ajax:<action>`, `wc:<endpoint>` (a `?wc-ajax=` call) or `rest:<route>` with its ids as `*` (`rest:/acme/v1/lists/*`). A field is a dotted path with `*` for one step, a list's place or any key (`data.html`, `items.*.title`), a dot inside a key written `\.` (`fragments.div\.cart`), or `html` for an answer that is HTML itself. Name only what a visitor reads and no script sends back to be saved: a field that is edited and stored would store the translation as the original. Every other byte goes out as the plugin printed it. What the site's owner turned on or off in the bar wins over this filter. |
 | `zero_lingua/deepl_target` | `string $target`, `string $code` | DeepL target-language code (it has its own regional variants, e.g. `EN-GB`). |
 | `zero_lingua/flag_url` | `string $url`, `string $code`, `string $locale` | Swap the flag asset for a language. |
 | `zero_lingua/translatable_field` | `bool $translatable`, `string $key`, `string $value`, `string $namespace` | Per-field opt-out for dynamic custom fields (Meta Box, ACF, JetEngine, native meta, Etch fields). Return `false` and that field is never collected, never listed in the panel and never sent to a model — the source value is what renders. `$key` is the leaf's dotted path from the namespace root (`spec_power`, `specs.0.power`); `$namespace` is `meta` / `acf` / `metabox` / `jetengine` / `etch` — and, for a value arriving through Bricks' dynamic-data tags, the tag's provider (`pods`, `cmb2`, `toolset` beside the four above; `$key` is then the tag without its provider prefix). Never asked about a `_`-prefixed key, nor about Etch's own component meta under `meta` (`etch_component_html_key`, `etch_component_properties`, `etch_component_legacy_id` — `Frontend\DynamicFields::ETCH_META`): those are never fields, on either side; a field of yours named `etch_…` is asked like any other. Applied identically on the collect and the translate side, so an excluded field cannot pick up a translation another surface stored under the same text — **including through the HTML seam** (rung 5), which reads the finished page where an excluded value is just text with a row behind it: the refusal is recorded for the render (`Translate\Refused`) and the seam skips it, in serving and in collecting alike. Does **not** cover the post's title/excerpt — a title drives the translated slug, so routing is not a field-level decision. The fields a site owner excludes in the panel («never translate the field …», Settings → content; L26612) reach you as `false` from a listener at priority 0: yours, later, still has the last word. |
@@ -1161,7 +1194,7 @@ default-language text.
 
 ### What a builder page refuses (0.9)
 
-The swap writes **Etch** documents and **Bricks** trees. It refuses a page whole — never half —
+The swap writes **Bricks** and **Elementor** trees and **Etch** documents. It refuses a page whole — never half —
 when the page SHOWS text that belongs to something else and nothing names it, because that sentence
 would stay in the old language while the rest of the page moved:
 
@@ -1320,7 +1353,7 @@ Asks `manage_options`.
 | `apply_filters( 'wpml_object_id', $id, $type, true, $lang )`, `icl_object_id()` | `zero_lingua_canonical_id( $id, 'post'\|'term' )` — one post per content, so every language's «translation» is the canonical id | filter answered; `icl_object_id()` never defined |
 | `wpml_element_trid`, `wpml_get_element_translations` | `zero_lingua_canonical_id()`, `zero_lingua_languages()`, `zero_lingua_permalink()` | answered (a synthetic group per canonical id) |
 | `do_action( 'wpml_switch_language', $lang )` … `( null )` | `zero_lingua_switch_language( $lang )` … `zero_lingua_restore_language()` | answered; `null` undoes the bridge's own switches |
-| `icl_t()`, `wpml_translate_single_string`, `icl_register_string()`, `wpml_register_single_string` | `zero_lingua_text()`, `zero_lingua_get_translation()` | answered; a name the WPML import found registered answers with its registered text's translation whatever text the call passes (0.9.2), as WPML did, and a registration with another text makes that text the name's |
+| `icl_t()`, `wpml_translate_single_string`, `icl_register_string()`, `wpml_register_single_string` | `zero_lingua_text()`, `zero_lingua_get_translation()`, `zero_lingua_register_texts()` | answered (`wpml_register_single_string` / `icl_register_string` register without translating); a name the WPML import found registered answers with its registered text's translation whatever text the call passes (0.9.2), as WPML did, and a registration with another text makes that text the name's |
 | order meta `wpml_language` | `zero_lingua_order_language( $order )` | mirrored from `_zl_language` on every order save |
 | `apply_filters( 'icl_ls_languages', $languages )` | the kept parameters (Settings → language switcher), or `zero_lingua/switcher/items` | not answered; the WPML import copies WPML's «copy parameters» list |
 | `do_action( 'wpml_add_language_selector' )` | the Language switcher element (Bricks), the `zero-lingua/switcher` block or `[zero_lingua_switcher]` | answered: prints Zerø Lingua's switcher, drawn from WPML's own settings for that action (list or dropdown, flags, names, current language). The import's `switchers` step (0.9) replaces the Bricks code elements that only make this call, and WPML's shortcodes, block and widget, with Zerø Lingua's, logged for `undo`; a code element that does more, and a call from a theme or plugin file, stay for the bridge |

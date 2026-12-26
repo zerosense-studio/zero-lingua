@@ -167,11 +167,9 @@ final class ServedLinks {
 		$this->walked    = 0;
 		$found           = $this->scan?->linksFor( $html );
 		if ( null === $found ) {
-			// A PREFIXED DEFAULT'S PAGE IS WALKED ONLY WHEN SOMETHING ON IT MOVES: its links
-			// are almost all built under the prefix already, and the walk is costly. The hrefs
-			// are found first by one cheap pattern (hrefsIn()) and asked; the walk's own
-			// question then hits InternalLinks' memo. A target language's page is always walked.
-			if ( $this->context->isDefault() && array() === $this->mapFor( array( self::hrefsIn( $html ) ) ) ) {
+			// Walk the HTML with WP_HTML_Tag_Processor only when at least one href moves:
+			// hrefsIn() is a superset of <a>/<area> hrefs, and InternalLinks memoizes every answer.
+			if ( array() === $this->mapFor( array( self::hrefsIn( $html ) ) ) ) {
 				return $html;
 			}
 			$this->walked = strlen( $html );
@@ -409,7 +407,8 @@ final class ServedLinks {
 	private static function linksOf( string $html ): array {
 		$found = array();
 		$scan  = new Tokens( $html );
-		while ( $scan->next_tag() ) {
+		$query = false === stripos( $html, '<area' ) ? array( 'tag_name' => 'A' ) : null;
+		while ( $scan->next_tag( $query ) ) {
 			$href = self::hrefOf( $scan );
 			if ( null === $href ) {
 				continue;
@@ -429,7 +428,7 @@ final class ServedLinks {
 	 * @return array<int,array{0:string,1:int,2:int}>
 	 */
 	private static function hrefsIn( string $html ): array {
-		if ( ! preg_match_all( '/\bhref\s*=\s*(?|"([^"]*)"|\'([^\']*)\'|([^\s"\'>]+))/i', $html, $m ) ) {
+		if ( ! preg_match_all( '/<(?:a|area)\b[^>]*?\bhref\s*=\s*(?|"([^"]*)"|\'([^\']*)\'|([^\s"\'>]+))/i', $html, $m ) ) {
 			return array();
 		}
 		$found = array();

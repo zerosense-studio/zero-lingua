@@ -17,7 +17,7 @@ final class Elision {
 	private const INLINE_OPEN_RE = '(?:<(?:a|abbr|b|cite|code|em|i|mark|q|s|small|span|strong|sub|sup|time|u)\b[^>]*>)*';
 
 	/** Single-letter Romance vowel words (`qu'à`, `n'y`, `d'a`). */
-	private const ONE_LETTER_VOWELS = array( 'a', 'à', 'e', 'è', 'i', 'o', 'u', 'y' );
+	private const ONE_LETTER_VOWELS = array( 'a' => true, 'à' => true, 'e' => true, 'è' => true, 'i' => true, 'o' => true, 'u' => true, 'y' => true );
 
 	/** Explicit `<full>/<elided>` pairs (`lower_full => lower_elided_stem`) recognized in any language. */
 	private const EXPLICIT_PAIRS = array(
@@ -39,10 +39,10 @@ final class Elision {
 	);
 
 	/** Catalan feminine nouns with unaccented but stressed initial `(h)i`/`(h)u` where `la` → `l'`. */
-	private const CA_STRESSED_IU = array( 'illa', 'illes', 'ungla', 'ungles', 'urna', 'urnes', 'urpa', 'urpes' );
+	private const CA_STRESSED_IU = array( 'illa' => true, 'illes' => true, 'ungla' => true, 'ungles' => true, 'urna' => true, 'urnes' => true, 'urpa' => true, 'urpes' => true );
 
 	/** French words starting with aspirate `h` (or non-eliding vowels/glides) that block elision. */
-	private const FR_NON_ELIDING_EXACT = array( 'héros', 'heros', 'huit', 'huitième', 'huitièmes', 'huitieme', 'huitiemes', 'onze', 'onzième', 'onzièmes', 'oui', 'ouistiti', 'ouistitis', 'uhlan', 'uhlans' );
+	private const FR_NON_ELIDING_EXACT = array( 'héros' => true, 'heros' => true, 'huit' => true, 'huitième' => true, 'huitièmes' => true, 'huitieme' => true, 'huitiemes' => true, 'onze' => true, 'onzième' => true, 'onzièmes' => true, 'oui' => true, 'ouistiti' => true, 'ouistitis' => true, 'uhlan' => true, 'uhlans' => true );
 
 	/** French aspirate-`h` and consonantal-`y` word stems. */
 	private const FR_NON_ELIDING_PREFIXES = array(
@@ -55,8 +55,19 @@ final class Elision {
 		'yougoslav', 'yucca',
 	);
 
+	private static ?Hasher $hasher = null;
+
 	/** Pure static utility. */
 	private function __construct() {}
+
+	private static function hasher(): Hasher {
+		return self::$hasher ??= new Hasher();
+	}
+
+	/** Whether automatic Romance elision rules apply to `$lang` (`ca`, `fr`, `it`). */
+	public static function isRomance( string $lang ): bool {
+		return '' !== self::romanceCode( $lang );
+	}
 
 	/**
 	 * Rewrite elidable particles before `⟦n⟧` in `$skeleton`, then reinject `$placeholders`.
@@ -67,7 +78,7 @@ final class Elision {
 		if ( array() !== $placeholders ) {
 			$skeleton = self::prepareSkeleton( $skeleton, $placeholders, $lang );
 		}
-		return ( new Hasher() )->reinject( $skeleton, $placeholders );
+		return self::hasher()->reinject( $skeleton, $placeholders );
 	}
 
 	/**
@@ -116,7 +127,7 @@ final class Elision {
 		if ( '' === $romance && ! str_contains( $template, '/' ) ) {
 			return $rendered;
 		}
-		[ $skel, $exprs ] = ( new Hasher() )->skeleton( $template );
+		[ $skel, $exprs ] = self::hasher()->skeleton( $template );
 		if ( array() === $exprs || ! self::hasCandidateBeforeHole( $skel, $romance ) ) {
 			return $rendered;
 		}
@@ -285,7 +296,7 @@ final class Elision {
 		$w    = mb_strtolower( $word, 'UTF-8' );
 		$len  = mb_strlen( $word, 'UTF-8' );
 		if ( $len < 2 ) {
-			if ( ! in_array( $w, self::ONE_LETTER_VOWELS, true ) || ( ! $particle_upper && self::isAllCaps( $word ) ) ) {
+			if ( ! isset( self::ONE_LETTER_VOWELS[ $w ] ) || ( ! $particle_upper && self::isAllCaps( $word ) ) ) {
 				return false;
 			}
 		} elseif ( ! $particle_upper && ! $explicit && $len < 4 && ! in_array( $w, array( 'onu', 'iva' ), true ) && self::isAllCaps( $word ) ) {
@@ -318,7 +329,7 @@ final class Elision {
 				return false;
 			}
 			if ( 1 === preg_match( '/\Ah?[iu]/u', $w ) ) {
-				return in_array( $w, self::CA_STRESSED_IU, true );
+				return isset( self::CA_STRESSED_IU[ $w ] );
 			}
 		}
 		return true;
@@ -333,7 +344,7 @@ final class Elision {
 	}
 
 	private static function isFrenchNonEliding( string $w ): bool {
-		if ( in_array( $w, self::FR_NON_ELIDING_EXACT, true ) ) {
+		if ( isset( self::FR_NON_ELIDING_EXACT[ $w ] ) ) {
 			return true;
 		}
 		foreach ( self::FR_NON_ELIDING_PREFIXES as $prefix ) {

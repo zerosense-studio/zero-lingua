@@ -13,11 +13,11 @@ namespace ZeroLingua\Admin;
 use ZeroLingua\Brand;
 use ZeroLingua\Security\Authz;
 use ZeroLingua\Frontend\LinkLocalizer;
+use ZeroLingua\Frontend\SwitcherQuery;
 use ZeroLingua\Frontend\WsFormTranslator;
 use ZeroLingua\Lang\Context;
 use ZeroLingua\Lang\Registry;
 use ZeroLingua\Routing\HomeUrl;
-use ZeroLingua\Frontend\TaxonomyTranslator;
 use ZeroLingua\Translate\Status;
 use WP_Admin_Bar;
 
@@ -28,7 +28,6 @@ final class AdminBarChip {
 		private readonly Context $context,
 		private readonly Status $status,
 		private readonly Hub $hub,
-		private readonly TaxonomyTranslator $taxonomies,
 		private readonly ?WsFormTranslator $forms,
 		private readonly ?\ZeroLingua\Frontend\PrintedPage $printed = null
 	) {}
@@ -63,9 +62,8 @@ final class AdminBarChip {
 			}
 			return '';
 		}
-		if ( null === $this->later ) {   // a shop, an archive: no count, but «hidden»'s links to the scripts' texts
-			$js = self::scriptDomains();
-			return array() === $js ? '' : '<script id="zl-chip-printed">window.ZL_JS_TEXTS=' . wp_json_encode( $js ) . ';</script>';
+		if ( null === $this->later ) {
+			return '';
 		}
 		[ $post_id, $own, $langs ] = $this->later;
 		[ $printed, $fresh ]       = $this->measure( $post_id, $own, $html );
@@ -81,9 +79,9 @@ final class AdminBarChip {
 		}
 		PanelLocale::leave();
 		$shared = array_map( 'strval', array_keys( array_filter( $printed, static fn( string $from ): bool => '' !== $from ) ) ); // menu, header, site-wide… (L26119)
-		$data   = wp_json_encode( array( 'text' => $text, 'pending' => $pending, 'rows' => $rows, 'printed' => $hashes, 'shared' => $shared, 'measured' => $fresh ? $post_id : 0, 'scripted' => (object) $this->printed->scripted(), 'jsTexts' => self::scriptDomains(), 'scriptHints' => $this->printed->scriptHints() ) );
+		$data   = wp_json_encode( array( 'text' => $text, 'pending' => $pending, 'rows' => $rows, 'printed' => $hashes, 'shared' => $shared, 'measured' => $fresh ? $post_id : 0, 'scripted' => (object) $this->printed->scripted(), 'site' => array_values( $this->printed->site() ), 'jsTexts' => self::scriptDomains(), 'scriptHints' => $this->printed->scriptHints() ) );
 		// …and the list itself, for the open bar: it claims only these (panel.js fePrinted).
-		return '<script id="zl-chip-printed">(function(d){window.ZL_PRINTED=d.printed;window.ZL_SHARED=d.shared;window.ZL_MEASURED=d.measured;window.ZL_SCRIPTED=d.scripted;window.ZL_JS_TEXTS=d.jsTexts;window.ZL_SCRIPT_HINTS=d.scriptHints;var c=document.querySelector("#wp-admin-bar-zero-lingua .zl-bar__text");if(c){c.textContent=d.text;c.closest("li").classList.toggle("zl-bar--pending",!!d.pending);}'
+		return '<script id="zl-chip-printed">(function(d){window.ZL_PRINTED=d.printed;window.ZL_SHARED=d.shared;window.ZL_MEASURED=d.measured;window.ZL_SCRIPTED=d.scripted;window.ZL_SITE=d.site;window.ZL_JS_TEXTS=d.jsTexts;window.ZL_SCRIPT_HINTS=d.scriptHints;var c=document.querySelector("#wp-admin-bar-zero-lingua .zl-bar__text");if(c){c.textContent=d.text;c.closest("li").classList.toggle("zl-bar--pending",!!d.pending);}'
 			. 'Object.keys(d.rows).forEach(function(k){var a=document.querySelector("#wp-admin-bar-zero-lingua-canvas-"+k+" > .ab-item");if(a){a.textContent=d.rows[k].title;a.title=d.rows[k].title;}});})(' . $data . ');</script>'; // JSON from wp_json_encode, into a script of our own.
 	}
 
@@ -97,14 +95,14 @@ final class AdminBarChip {
 		if ( null === $this->printed ) {
 			return array( array(), false );
 		}
-		$mine    = $this->status->postHashes( $post_id );
+		$mine    = $post_id > 0 ? $this->status->postHashes( $post_id ) : array(); // 0: a listing
 		$origins = array_fill_keys( $mine, '' ) + array_fill_keys( $own, 'form' );
 		foreach ( $this->hub->feTemplateIds() as $tid ) {
 			$origins += array_fill_keys( $this->status->postHashes( (int) $tid ), 't:' . (int) $tid );
 		}
 		// …and every row of its forms a visitor can meet, drawn now or not (the bar lists the rest in «backstage»).
-		$always = array_fill_keys( array_keys( $this->status->seoRoles( $post_id ) ), '' );
-		if ( null !== $this->forms ) {
+		$always = $post_id > 0 ? array_fill_keys( array_keys( $this->status->seoRoles( $post_id ) ), '' ) : array();
+		if ( $post_id > 0 && null !== $this->forms ) {
 			$raw_content = get_post_field( 'post_content', $post_id, 'raw' );
 			foreach ( WsFormTranslator::embeddedFormIds( self::str( $raw_content ) ) as $form_id ) {
 				$always += array_fill_keys( array_keys( $this->forms->visibleRows( (int) $form_id ) ), 'form' );
@@ -229,6 +227,12 @@ final class AdminBarChip {
 		return array_slice( array_values( $ids ), 0, self::LISTED_MAX );
 	}
 
+	/** This page's own address, as the browser asked for it. */
+	private static function address(): string {
+		$uri = isset( $_SERVER['REQUEST_URI'] ) && is_string( $_SERVER['REQUEST_URI'] ) ? wp_unslash( $_SERVER['REQUEST_URI'] ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- printed as a link, escaped by the toolbar.
+		return '/' . ltrim( $uri, '/\\' );
+	}
+
 	public function addNode( WP_Admin_Bar $bar ): void {
 		// Front end only: wp-admin has the plugin's menu page and the post-list
 		// column; a second door there would just be noise.
@@ -241,7 +245,6 @@ final class AdminBarChip {
 		$post_id = is_singular() ? (int) get_queried_object_id() : 0;
 		$term    = ( ! $post_id && ( is_category() || is_tag() || is_tax() ) ) ? get_queried_object() : null;
 		$term    = $term instanceof \WP_Term ? $term : null;
-		$listed  = ( ! $post_id && null === $term ) ? self::listedPostIds() : array();
 		$langs   = array_values(
 			array_filter(
 				$this->registry->all(),
@@ -265,25 +268,11 @@ final class AdminBarChip {
 			// WHAT THIS PAGE PRINTS is known only once it is written (the toolbar is drawn at the top
 			// of <body>): the chip is said again at the end of the page — reprint() below.
 			$this->later = array( $post_id, $hashes, $langs );
-		} elseif ( null !== $term ) {
-			// A term's own set — name, description, its custom fields. The chip speaks
-			// about the TERM, not about the archive page: the post titles listed below
-			// it belong to other containers, and a number that mixed them could not say
-			// whose work it was describing.
-			$hashes = array_keys( $this->taxonomies->stringsFor( $term ) );
 		} else {
-			// A LISTING PAGE — a post type's archive, the shop, the blog, a search: no
-			// one post is the subject, the posts it LISTS are. Their texts together, the way
-			// the console's «on this page» scope lists them.
-			if ( array() !== $listed ) {
-				$this->status->primeForPosts( $listed );
-				foreach ( $listed as $listed_id ) {
-					foreach ( $this->status->postHashes( $listed_id ) as $hash ) {
-						$hashes[ $hash ] = true;
-					}
-				}
-				$hashes = array_keys( $hashes );
-			}
+			// A LISTING PAGE — a term's or a post type's archive, the shop, the blog, a search, a 404: no one
+			// post is the subject, so it says what the bar opens there: the titles, the templates and the
+			// site-wide texts it prints (reprint()). What is inside each post is counted on its own page.
+			$this->later = array( 0, array(), $langs );
 		}
 		$counts = $this->counts( $hashes, $langs, $post_id );
 
@@ -316,38 +305,33 @@ final class AdminBarChip {
 			// first target (Marco, 15-10), or to the source itself when there is none.
 			// $url_in: where this subject (post, term archive or listing) lives in a language,
 			// asked once for both the row and the map below.
-		$url_in = function ( array $lang ) use ( $post_id, $term, $listed ): string {
+		$url_in = function ( array $lang ) use ( $post_id, $term ): string {
 			if ( $post_id ) {
 				return $this->hub->rows()->esUrl( $post_id, $lang );
 			}
-			if ( null !== $term ) {
-				return $this->hub->esUrlForTerm( $term, $lang );
-			}
-			return array() !== $listed ? $this->hub->esUrlForListing( $lang ) : '';
+			$url = null !== $term ? $this->hub->esUrlForTerm( $term, $lang ) : $this->hub->esUrlForListing( $lang );
+			return SwitcherQuery::carry( $url, SwitcherQuery::kept(), (array) wp_unslash( $_GET ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read to carry; escaped where the link is printed.
 		};
-		$has_place = $post_id || null !== $term || array() !== $listed;
-		if ( $has_place ) {
-			$on_source = $this->context->isDefault();
-			$here      = $on_source ? $this->registry->default() : (array) $this->context->current();
-			// …BUT FROM THE SOURCE IT OPENS IN THE FIRST TARGET (Marco, 15-10): you open the
-			// bar to translate. The source stays a place the language arrows reach.
-			$first = $on_source && isset( $langs[0] ) ? $url_in( $langs[0] ) : '';
-			if ( '' !== $first ) {
-				$here = $langs[0];
-			}
-			// On the SOURCE a post answers with sourcePermalink (a plain permalink
-			// would be rewritten back into the current language by LinkLocalizer); a
-			// term archive has no such trap — LocalizedUrl builds it from the raw root.
-			$href = '' !== $first ? $first : ( ( $on_source && $post_id ) ? LinkLocalizer::sourcePermalink( $post_id ) : $url_in( $here ) );
-			$bar->add_node(
-				array(
-					'parent' => 'zero-lingua',
-					'id'     => 'zero-lingua-canvas',
-					'title'  => esc_html__( 'Open translation bar', 'zero-lingua' ),
-					'href'   => $href . '#zl-es=' . rawurlencode( self::str( $here['code'] ?? '' ) ),
-				)
-			);
+		$on_source = $this->context->isDefault();
+		$here      = $on_source ? $this->registry->default() : (array) $this->context->current();
+		// …BUT FROM THE SOURCE IT OPENS IN THE FIRST TARGET (Marco, 15-10): you open the
+		// bar to translate. The source stays a place the language arrows reach.
+		$first = $on_source && isset( $langs[0] ) ? $url_in( $langs[0] ) : '';
+		if ( '' !== $first ) {
+			$here = $langs[0];
 		}
+		// On the SOURCE a post answers with sourcePermalink (a plain permalink
+		// would be rewritten back into the current language by LinkLocalizer). A listing
+		// in the language on screen is this very address: its search, its page, its filters.
+		$href = '' !== $first ? $first : ( $post_id ? ( $on_source ? LinkLocalizer::sourcePermalink( $post_id ) : $url_in( $here ) ) : self::address() );
+		$bar->add_node(
+			array(
+				'parent' => 'zero-lingua',
+				'id'     => 'zero-lingua-canvas',
+				'title'  => esc_html__( 'Open translation bar', 'zero-lingua' ),
+				'href'   => $href . '#zl-es=' . rawurlencode( self::str( $here['code'] ?? '' ) ),
+			)
+		);
 		$bar->add_node(
 			array(
 				'parent' => 'zero-lingua',
@@ -366,7 +350,7 @@ final class AdminBarChip {
 				)
 			);
 		}
-		if ( ! $has_place || array() === $langs ) {
+		if ( array() === $langs ) {
 			return;
 		}
 		// The complete language list, a map with a you-are-here: source first, then every language
@@ -388,7 +372,7 @@ final class AdminBarChip {
 				// THE SUBJECT, SHORT: what the counts are about, in three words;
 				// what they cover and what they leave to the translation bar is the chip's
 				// tooltip (Status::scopeNote()).
-				'title'  => array() !== $listed
+				'title'  => ! $post_id && null === $term
 					? esc_html__( 'languages · listed items', 'zero-lingua' )
 					: esc_html__( 'languages · this page', 'zero-lingua' ),
 			)

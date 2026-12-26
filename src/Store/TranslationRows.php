@@ -10,6 +10,8 @@ declare(strict_types=1);
 
 namespace ZeroLingua\Store;
 
+use ZeroLingua\Lang\Registry;
+
 final class TranslationRows {
 
 	/**
@@ -270,6 +272,35 @@ final class TranslationRows {
 	}
 
 	/**
+	 * The texts that are, letter for letter, what some row serves in $lang, its own or a fallback language's: what a page
+	 * shows already translated (Live\LiveRoutes, for the bar).
+	 *
+	 * @param string[] $texts
+	 * @return array<string,list<string>> text => the hashes it translates
+	 */
+	public function hashesSaying( array $texts, string $lang ): array {
+		$texts = MemoryState::cleanStrings( $texts );
+		if ( array() === $texts || '' === $lang ) {
+			return array();
+		}
+		global $wpdb;
+		$langs = array_merge( array( $lang ), Registry::fallbacksFor( $lang ) );
+		$rows  = (array) $wpdb->get_results( $wpdb->prepare( 'SELECT hash, text FROM ' . Schema::translations() . ' WHERE lang IN (' . MemoryState::placeholders( count( $langs ) ) . ') AND text IN (' . MemoryState::placeholders( count( $texts ) ) . ') AND ' . MemoryState::defaultSql() . MemoryState::servingSql(), ...array_merge( $langs, $texts ) ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery -- one %s per text
+		$out  = array();
+		foreach ( $this->servedRowsForHashes( array_column( $rows, 'hash' ) ) as $hash => $by ) {
+			foreach ( $langs as $code ) {
+				if ( isset( $by[ $code ] ) ) {
+					if ( in_array( $by[ $code ]['text'], $texts, true ) ) { // the database compares without case or accents
+						$out[ $by[ $code ]['text'] ][] = (string) $hash;
+					}
+					break;
+				}
+			}
+		}
+		return $out;
+	}
+
+	/**
 	 * Source text and lock bit for a hash set in one read (Status::completenessOf()).
 	 *
 	 * @param string[] $hashes
@@ -415,27 +446,27 @@ final class TranslationRows {
 
 	/**
 	 * translationsForHashes() and translationMetaForHashes() in ONE read: each default-context
-	 * row of these hashes, in every language and every state, with its text and what a copy of
-	 * it has to keep — for a writer that copies a translation from one key to another at collect
-	 * time (Translate\SeamCarry), where a save that reads twice pays twice. One statement per
-	 * 500 hashes.
+	 * row of these hashes, in every language and every state, with its text, mark_order and meta.
+	 * One statement per 500 hashes.
 	 *
 	 * @param string[] $hashes
-	 * @return array<string,array<string,array{text:string,origin:string,review:string,locked:bool,ai_model:?string,updatedAt:string}>> hash => (lang => row)
+	 * @return array<string,array<string,array{text:string,origin:string,review:string,locked:bool,ai_model:?string,updatedAt:string,by:int,order:?string}>> hash => (lang => row)
 	 */
 	public function translationRowsForHashes( array $hashes ): array {
 		$out = array();
 		foreach ( array_chunk( MemoryState::cleanStrings( $hashes ), 500 ) as $chunk ) {
 			$out += $this->byHash(
 				$chunk,
-				'SELECT hash, lang, text, origin, review, locked, ai_model, updated_at',
+				'SELECT hash, lang, text, origin, review, locked, ai_model, updated_at, updated_by, ' . MemoryState::orderColumn(),
 				static fn( array $row ): array => array(
 					'text'      => self::str( $row, 'text' ),
 					'origin'    => self::str( $row, 'origin' ),
 					'review'    => self::str( $row, 'review' ),
-					'locked'    => (bool) $row['locked'],
+					'locked'    => ! empty( $row['locked'] ),
 					'ai_model'  => null === ( $row['ai_model'] ?? null ) ? null : self::str( $row, 'ai_model' ),
 					'updatedAt' => self::str( $row, 'updated_at' ),
+					'by'        => self::num( $row, 'updated_by' ),
+					'order'     => isset( $row['mark_order'] ) ? self::str( $row, 'mark_order' ) : null,
 				)
 			);
 		}
@@ -971,10 +1002,10 @@ final class TranslationRows {
 	}
 
 	/**
-	 * Every `post:<id>` and `post:<id>:*` override text for `$hashes` in `$lang` (PrintedPage).
+	 * Every `post:<id>` and `post:<id>:*` override text for `$hashes` in `$lang` (PrintedPage), what is served apart from the drafts.
 	 *
 	 * @param string[] $hashes
-	 * @return array<string,list<string>> hash => texts
+	 * @return array<string,array{served?:list<string>,drafts?:list<string>}> hash => texts
 	 */
 	public function postSlotTexts( array $hashes, int $post_id, string $lang ): array {
 		if ( array() === $hashes || $post_id <= 0 || '' === $lang ) {
@@ -984,10 +1015,10 @@ final class TranslationRows {
 		$table = Schema::translations();
 		$in_h  = MemoryState::placeholders( count( $hashes ) );
 		$base  = TranslationMemory::SLOT_PREFIX . 'post:' . $post_id;
-		$rows  = (array) $wpdb->get_results( $wpdb->prepare( "SELECT hash, text FROM {$table} WHERE hash IN ({$in_h}) AND lang = %s AND ( context = %s OR context LIKE %s )", ...array_merge( array_values( $hashes ), array( $lang, $base, $base . ':%' ) ) ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.DirectDatabaseQuery
+		$rows  = (array) $wpdb->get_results( $wpdb->prepare( "SELECT hash, text, ( 1 = 1" . MemoryState::servingSql() . " ) AS served FROM {$table} WHERE hash IN ({$in_h}) AND lang = %s AND ( context = %s OR context LIKE %s )", ...array_merge( array_values( $hashes ), array( $lang, $base, $base . ':%' ) ) ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.DirectDatabaseQuery
 		$out   = array();
 		foreach ( $rows as $row ) {
-			$out[ (string) $row['hash'] ][] = (string) $row['text'];
+			$out[ (string) $row['hash'] ][ empty( $row['served'] ) ? 'drafts' : 'served' ][] = (string) $row['text'];
 		}
 		return $out;
 	}

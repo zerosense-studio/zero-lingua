@@ -36,6 +36,7 @@ final class LanguageRename {
 		}
 		$moved = $wpdb->query( $wpdb->prepare( "UPDATE {$trans} SET lang = %s WHERE lang = %s AND context <> %s", $new, $old, TranslationMemory::VISITOR_CONTEXT ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery
 		$this->history->renameLang( $old, $new, TranslationMemory::VISITOR_CONTEXT );
+		ServingPack::bump();
 		return false !== $moved;
 	}
 }

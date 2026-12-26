@@ -45,6 +45,20 @@ final class Registry {
 	/** @var array<int,array<string,mixed>>|null Decoded + sorted languages, memoized for the request. */
 	private ?array $sorted = null;
 
+	/** @var array<string,array<string,mixed>>|null */
+	private ?array $by_code = null;
+	/** @var array<int,array<string,mixed>>|null */
+	private ?array $enabled_memo = null;
+	/** @var array<int,array<string,mixed>>|null */
+	private ?array $live_memo = null;
+	/** @var array<string,mixed>|null */
+	private ?array $default_memo = null;
+	private static mixed $fb_raw = null;
+	private static ?int $fb_bid  = null;
+	private static bool $fb_any  = false;
+	/** @var array<string,list<string>> */
+	private static array $fb_map = array();
+
 	/** @param array<string,mixed> $row */
 	private static function str( array $row, string $key, string $default = '' ): string {
 		return isset( $row[ $key ] ) && is_scalar( $row[ $key ] ) ? (string) $row[ $key ] : $default;
@@ -69,8 +83,12 @@ final class Registry {
 			return $this->sorted;
 		}
 		if ( $this->blog_id !== $bid ) {
-			$this->hreflangs = null;
-			$this->blog_id   = $bid;
+			$this->hreflangs    = null;
+			$this->by_code      = null;
+			$this->enabled_memo = null;
+			$this->live_memo    = null;
+			$this->default_memo = null;
+			$this->blog_id      = $bid;
 		}
 		$value = get_option( self::OPTION );
 		if ( ! is_array( $value ) ) {
@@ -96,16 +114,25 @@ final class Registry {
 	 * the same process — with the stale memo it would write routes for removed languages.
 	 */
 	public function forget(): void {
-		$this->sorted    = null;
-		$this->hreflangs = null;
-		$this->blog_id   = null;
+		$this->sorted       = null;
+		$this->by_code      = null;
+		$this->enabled_memo = null;
+		$this->live_memo    = null;
+		$this->default_memo = null;
+		$this->hreflangs    = null;
+		$this->blog_id      = null;
+		self::$fb_bid       = null;
+		self::$fb_raw       = null;
+		self::$fb_any       = false;
+		self::$fb_map       = array();
 	}
 
 	/**
 	 * @return array<int,array<string,mixed>>
 	 */
 	public function enabled(): array {
-		return array_values( array_filter( $this->all(), static fn( $l ) => ! empty( $l['enabled'] ) ) );
+		$all = $this->all();
+		return $this->enabled_memo ??= array_values( array_filter( $all, static fn( $l ) => ! empty( $l['enabled'] ) ) );
 	}
 
 	/**
@@ -114,7 +141,8 @@ final class Registry {
 	 * @return array<int,array<string,mixed>>
 	 */
 	public function live(): array {
-		return array_values( array_filter( $this->enabled(), fn( array $l ): bool => $this->isLive( self::str( $l, 'code' ) ) ) );
+		$enabled = $this->enabled();
+		return $this->live_memo ??= array_values( array_filter( $enabled, static fn( array $l ): bool => ! empty( $l['default'] ) || ! empty( $l['live'] ) ) );
 	}
 
 	/**
@@ -304,14 +332,18 @@ final class Registry {
 	 * @return array<string,mixed>
 	 */
 	public function default(): array {
-		foreach ( $this->all() as $lang ) {
+		$all = $this->all();
+		if ( null !== $this->default_memo ) {
+			return $this->default_memo;
+		}
+		foreach ( $all as $lang ) {
 			if ( ! empty( $lang['default'] ) ) {
-				return $lang;
+				return $this->default_memo = $lang;
 			}
 		}
-		$first = $this->all()[0] ?? null;
+		$first = $all[0] ?? null;
 		if ( $first ) {
-			return $first;
+			return $this->default_memo = $first;
 		}
 
 		// Last-resort synthetic default from the site locale — read RAW, never through
@@ -359,12 +391,18 @@ final class Registry {
 	 * @return array<string,mixed>|null
 	 */
 	public function get( string $code ): ?array {
-		foreach ( $this->all() as $lang ) {
-			if ( ( $lang['code'] ?? null ) === $code ) {
-				return $lang;
+		$all = $this->all();
+		if ( null === $this->by_code ) {
+			$map = array();
+			foreach ( $all as $lang ) {
+				$c = self::str( $lang, 'code' );
+				if ( '' !== $c && ! isset( $map[ $c ] ) ) {
+					$map[ $c ] = $lang;
+				}
 			}
+			$this->by_code = $map;
 		}
-		return null;
+		return $this->by_code[ $code ] ?? null;
 	}
 
 	/** Whether a language is publicly live. */
@@ -481,8 +519,46 @@ final class Registry {
 	 * @return list<string>
 	 */
 	public static function fallbacksFor( string $code ): array {
-		$raw = '' !== $code && function_exists( 'get_option' ) ? get_option( self::OPTION ) : false;
-		return is_array( $raw ) ? self::chainFrom( $raw, $code, true ) : array();
+		if ( '' === $code || ! function_exists( 'get_option' ) ) {
+			return array();
+		}
+		$bid = self::blogId();
+		$raw = null;
+		$all = function_exists( 'wp_load_alloptions' )
+			&& empty( $GLOBALS['wp_filter'][ 'pre_option_' . self::OPTION ] )
+			&& empty( $GLOBALS['wp_filter'][ 'option_' . self::OPTION ] )
+			? wp_load_alloptions()
+			: array();
+		$from_all = array_key_exists( self::OPTION, $all );
+		$snap     = $from_all ? $all[ self::OPTION ] : get_option( self::OPTION );
+		if ( self::$fb_bid !== $bid || self::$fb_raw !== $snap ) {
+			$raw = $from_all ? maybe_unserialize( $snap ) : $snap;
+			self::cacheFallbacks( $bid, $snap, is_array( $raw ) ? $raw : array() );
+		}
+		return self::$fb_any ? ( self::$fb_map[ $code ] ?? array() ) : array();
+	}
+
+	/** @param array<int,mixed> $rows */
+	private static function cacheFallbacks( int $bid, mixed $snap, array $rows ): void {
+		self::$fb_bid = $bid;
+		self::$fb_raw = $snap;
+		self::$fb_any = false;
+		self::$fb_map = array();
+		$codes        = array();
+		foreach ( $rows as $row ) {
+			if ( is_array( $row ) && is_scalar( $row['code'] ?? null ) && '' !== (string) $row['code'] ) {
+				$codes[]      = (string) $row['code'];
+				self::$fb_any = self::$fb_any || '' !== (string) ( $row['fallback'] ?? '' );
+			}
+		}
+		if ( self::$fb_any ) {
+			foreach ( $codes as $c ) {
+				$chain = self::chainFrom( $rows, $c, true );
+				if ( array() !== $chain ) {
+					self::$fb_map[ $c ] = $chain;
+				}
+			}
+		}
 	}
 
 	/** Whether pointing $code's fallback at $target would form a cycle. */

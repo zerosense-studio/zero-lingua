@@ -170,7 +170,7 @@ final class ValuesBox {
 		$broken = 0;
 		foreach ( $targets as $lang ) {
 			$code = is_scalar( $lang['code'] ?? null ) ? (string) $lang['code'] : '';
-			if ( '' === $code || ( null !== $this->languages && null !== $this->languages->refusal( PostAbsent::POST, $post_id, $code ) ) ) {
+			if ( '' === $code || $this->off( $post_id, $code ) ) {
 				continue;
 			}
 			$vals = isset( $fvals[ $code ] ) && is_array( $fvals[ $code ] ) ? array_values( $fvals[ $code ] ) : array();
@@ -240,7 +240,7 @@ final class ValuesBox {
 		echo '<small class="zl-lm__sum">' . wp_kses_post( $sum['html'] ) . '</small></summary>';
 		echo '<div class="zl-lm__rows">';
 
-		$src_off = null !== $this->languages && null !== $this->languages->refusal( PostAbsent::POST, $post->ID, $defcode );
+		$src_off = $this->off( $post->ID, $defcode );
 		echo '<div class="zl-lm__row zl-lm__row--orig' . ( $src_off ? ' is-off' : '' ) . '" data-zl-lm-lang="' . esc_attr( $defcode ) . '">';
 		echo '<span class="zl-lm__lang"><span>' . esc_html( $defname ) . '</span><span class="zl-lm__muted zl-lm__orig-tag">' . esc_html__( 'Original field', 'zero-lingua' ) . '</span></span>';
 		echo '<span class="zl-lm__val">' . wp_kses_post( $this->readOnlyHtml( $type, $orig ) ) . '</span>';
@@ -283,6 +283,11 @@ final class ValuesBox {
 			}
 			$this->renderEditableRow( $key, $type, $label, $mime, $code, $name, Fields::scalarOf( $vals ), $ref, $r301[ $code ] ?? '' );
 		}
+	}
+
+	/** Is a language's version of this post none of this box's? One kept in the original is seen in every language, each with its own file or link. */
+	private function off( int $post_id, string $code ): bool {
+		return ! in_array( $this->languages?->refusal( PostAbsent::POST, $post_id, $code ), array( null, ContentLanguages::ORIGINAL_ONLY ), true );
 	}
 
 	/** @return list<array<string,mixed>> */
@@ -505,7 +510,7 @@ final class ValuesBox {
 				if ( ! isset( $allowed_langs[ $lang ] ) || ! is_scalar( $raw_val ) ) {
 					continue;
 				}
-				if ( null !== $this->languages && null !== $this->languages->refusal( PostAbsent::POST, $post_id, $lang ) ) {
+				if ( $this->off( $post_id, $lang ) ) {
 					continue;
 				}
 				$was     = isset( $was_all[ $key ][ $lang ] ) && is_scalar( $was_all[ $key ][ $lang ] ) ? trim( (string) wp_unslash( (string) $was_all[ $key ][ $lang ] ) ) : null;

@@ -10,6 +10,7 @@ declare(strict_types=1);
 namespace ZeroLingua\Translate;
 
 use ZeroLingua\Blocks\BlockFormats;
+use ZeroLingua\Seo\MetaTemplateTranslator;
 
 final class Extractor {
 
@@ -86,7 +87,7 @@ final class Extractor {
 			return null;
 		}
 		// Dot-notation reference (loop item / prop), e.g. item.native_name.
-		if ( preg_match( '/^[a-zA-Z_]+\.[a-zA-Z_.]+$/', $trimmed ) ) {
+		if ( str_contains( $trimmed, '.' ) && ! str_contains( $trimmed, ' ' ) && preg_match( '/^[a-zA-Z_]+\.[a-zA-Z_.]+$/', $trimmed ) ) {
 			return null;
 		}
 		// Machine values — structurally non-linguistic, judged on the raw value
@@ -108,8 +109,10 @@ final class Extractor {
 			);
 		}
 
+		// An SEO plugin's variables (`%%title%%`, `%sep%`) are no words: a title made only of them is as dynamic as a tag.
 		$stripped = $this->hasher->stripTokens( $skeleton );
-		if ( ! preg_match( '/\p{L}/u', $stripped ) ) {
+		$words    = str_contains( $stripped, '%' ) ? MetaTemplateTranslator::stripVariables( $stripped ) : $stripped;
+		if ( false === strpbrk( $words, 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ' ) && ! preg_match( '/\p{L}/u', $words ) ) {
 			return null; // No real text (e.g. value was purely dynamic).
 		}
 		if ( ! $this->is_translatable_value( $stripped ) ) {
@@ -140,6 +143,9 @@ final class Extractor {
 		return $out;
 	}
 
+	/** @var array{key:string,units:array<string,array{skeleton:string}>,occ:array<string,int>}|null */
+	private ?array $last_body = null;
+
 	/**
 	 * Collect every translatable unit in a post's BODY — its `post_content` — with the
 	 * formats a body is claimed by (BlockFormats::forBody()): under «auto» on an Etch
@@ -151,9 +157,22 @@ final class Extractor {
 	 * @return array<string,array{skeleton:string}> hash => unit
 	 */
 	public function collectBody( string $content, string $post_type = '', ?array &$occ = null ): array {
-		$out = array();
-		$this->walk( $this->content()->parseBlocks( $content ), $out, $this->formats()->forBody( $content, $post_type ), $occ );
-		return $out;
+		if ( '' === $content ) {
+			return array();
+		}
+		$key = $post_type . "\0" . md5( $content );
+		if ( null === $this->last_body || $this->last_body['key'] !== $key ) {
+			$out     = array();
+			$counted = array();
+			$this->walk( $this->content()->parseBlocks( $content ), $out, $this->formats()->forBody( $content, $post_type ), $counted );
+			$this->last_body = array( 'key' => $key, 'units' => $out, 'occ' => $counted );
+		}
+		if ( null !== $occ ) {
+			foreach ( $this->last_body['occ'] as $h => $n ) {
+				$occ[ $h ] = ( $occ[ $h ] ?? 0 ) + $n;
+			}
+		}
+		return $this->last_body['units'];
 	}
 
 	/**
@@ -329,20 +348,24 @@ final class Extractor {
 
 	/** Reject numbers, CSS units, hex colors, short codes. (Ported.) */
 	private function is_translatable_value( string $value ): bool {
-		if ( preg_match( '/^\d+(\.\d+)?$/', $value ) ) {
-			return false;
-		}
-		if ( preg_match( '/^\d+(\.\d+)?(px|em|rem|%|vh|vw|vmin|vmax|ch|ex|svh|svw|dvh|dvw|lvh|lvw)$/i', $value ) ) {
-			return false;
-		}
-		if ( preg_match( '/^#[0-9a-fA-F]{3,8}$/', $value ) ) {
-			return false;
+		if ( '' !== $value ) {
+			$c0 = $value[0];
+			if ( $c0 >= '0' && $c0 <= '9' ) {
+				if ( preg_match( '/^\d+(\.\d+)?$/', $value ) ) {
+					return false;
+				}
+				if ( preg_match( '/^\d+(\.\d+)?(px|em|rem|%|vh|vw|vmin|vmax|ch|ex|svh|svw|dvh|dvw|lvh|lvw)$/i', $value ) ) {
+					return false;
+				}
+			} elseif ( '#' === $c0 && preg_match( '/^#[0-9a-fA-F]{3,8}$/', $value ) ) {
+				return false;
+			}
 		}
 		// Characters, not bytes, so every alphabet gets the same floor («OK», «px», «Nr» stay out).
 		// A refused value never becomes a row, so nothing downstream can reach it. Except where two
 		// characters are a word (L16926): a value whose letters are all CJK is collected from one
 		// character (all_letters_cjk()); «A中» keeps the floor.
-		if ( mb_strlen( $value, 'UTF-8' ) <= 2 && ! self::all_letters_cjk( $value ) ) {
+		if ( strlen( $value ) <= 8 && mb_strlen( $value, 'UTF-8' ) <= 2 && ! self::all_letters_cjk( $value ) ) {
 			return false;
 		}
 		return true;
@@ -371,8 +394,9 @@ final class Extractor {
 	 * is_translatable_value() is not in it: that moves what is collected (Recollector::SHAPE_VERSION;
 	 * ExtractorTest::test_the_length_floor_is_not_part_of_the_sealed_verdict).
 	 * 1: machine values. 2: plus a figure with at most one short unit (verdict(), decision 17).
+	 * 3: plus JSON, a builder's shortcodes, base64 and a time zone.
 	 */
-	public const MACHINE_RULE = 2;
+	public const MACHINE_RULE = 3;
 
 	/** verdict(): an ordinary string, owed in every language it is not approved in. */
 	public const OWED = 0;
@@ -455,39 +479,55 @@ final class Extractor {
 	}
 
 	private function is_machine_value( string $value ): bool {
+		if ( '' === $value ) {
+			return false;
+		}
+		$c0 = $value[0];
 		// Serialized PHP — the "a:0:{…}" / "a:3:{…}" junk seen in the panel.
-		if ( preg_match( '/^[aOsbid]:\d+[:;]/', $value ) ) {
+		if ( isset( $value[1] ) && ':' === $value[1] && str_contains( 'aOsbid', $c0 ) && preg_match( '/^[aOsbid]:\d+[:;]/', $value ) ) {
+			return true;
+		}
+		// A builder's document kept in a field: JSON, or a shortcode that carries its settings as JSON (Oxygen's).
+		if ( ( '{' === $c0 || '[' === $c0 ) && ( is_array( json_decode( $value, true ) ) || preg_match( '/^\[[a-z][\w-]*\s[^\]]*?=\s*[\'"]\{\s*"/i', $value ) ) ) {
 			return true;
 		}
 		// A URL wearing a dynamic base. Judged FIRST among the URL shapes because it
 		// is the one that hides from all of them: every test below reads the opening
 		// characters, and an expression in front of a path answers none of them.
-		if ( self::is_expression_led_destination( $value ) ) {
+		if ( ( '{' === $c0 || str_starts_with( $value, "\u{27E6}" ) ) && self::is_expression_led_destination( $value ) ) {
 			return true;
 		}
 		// URLs (scheme://…), protocol-relative (//…), mailto:/tel:.
-		if ( self::is_external_url( $value ) ) {
+		if ( ( '/' === $c0 || str_contains( $value, ':' ) ) && self::is_external_url( $value ) ) {
 			return true;
 		}
 		// A bare path: starts with "/" and is a single whitespace-free token
 		// (e.g. /about, /es/x?y=1#z) — routing localizes these, not the TM.
-		if ( preg_match( '#^/\S*$#', $value ) ) {
+		if ( '/' === $c0 && preg_match( '#^/\S*$#', $value ) ) {
 			return true;
 		}
 		// A bare fragment ("#download") is a reference inside the page, never prose: the id
 		// it points at is not translated, so a per-language fragment could not be right.
-		if ( preg_match( '/^#\S*$/', $value ) ) {
+		if ( '#' === $c0 && preg_match( '/^#\S*$/', $value ) ) {
 			return true;
 		}
-		if ( false !== filter_var( $value, FILTER_VALIDATE_EMAIL ) ) {
+		if ( str_contains( $value, '@' ) && false !== filter_var( $value, FILTER_VALIDATE_EMAIL ) ) {
 			return true;
 		}
 		if ( 'true' === $value || 'false' === $value ) {
 			return true;
 		}
+		// A time zone as a calendar prints it: «(GMT+01:00)», «UTC-3».
+		if ( str_contains( $value, 'GMT' ) || str_contains( $value, 'UTC' ) ) {
+			return 1 === preg_match( '/^\(?(?:GMT|UTC)(?:\s?[+\x{2212}-]\s?\d{1,2}(?::?\d{2})?)?\)?$/u', $value );
+		}
+		// Base64 (a plugin's code kept in a field): one token no word is as long as, with capitals and figures in it.
+		if ( 1 === preg_match( '#^(?=.*[A-Z])(?=.*[a-z])(?=.*\d)[A-Za-z0-9+/\r\n]{40,}={0,2}$#Ds', $value ) ) {
+			return true;
+		}
 		// An opaque token (a hash or UUID in a custom field) is a machine value. Sixteen hex
 		// characters in one token: no word runs that long, while an 8-hex «deadbeef» stays prose.
-		if ( $this->is_opaque_token( $value ) ) {
+		if ( strlen( $value ) >= 16 && $this->is_opaque_token( $value ) ) {
 			return true;
 		}
 		return false;
@@ -504,7 +544,13 @@ final class Extractor {
 
 	/** A single unbroken token that is a long hex digest or a dashed UUID. */
 	private function is_opaque_token( string $value ): bool {
-		return 1 === preg_match( '/' . self::OPAQUE_HEX_RE . '/', $value )
-			|| 1 === preg_match( '/' . self::OPAQUE_UUID_RE . '/', $value );
+		$len = strlen( $value );
+		if ( $len >= 16 && $len === strspn( $value, '0123456789abcdefABCDEF' ) ) {
+			return true;
+		}
+		if ( 36 === $len && '-' === $value[8] && '-' === $value[13] && '-' === $value[18] && '-' === $value[23] ) {
+			return 1 === preg_match( '/' . self::OPAQUE_UUID_RE . '/', $value );
+		}
+		return false;
 	}
 }

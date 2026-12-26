@@ -515,4 +515,17 @@ final class ImportRows {
 		}
 		return array( count( $posts ), is_array( $terms ) ? count( $terms ) : 0 );
 	}
+
+	/** @return list<int> the posts whose address carries this term's slug, its descendants' posts included */
+	public static function postsCarrying( int $term_id ): array {
+		$term = get_term( $term_id );
+		$tax  = $term instanceof \WP_Term ? get_taxonomy( $term->taxonomy ) : false;
+		$on   = $tax ? array_filter( (array) $tax->object_type, static fn( $type ): bool => is_string( $type ) && in_array( $tax->name, RoutesCollector::namedTaxonomies( $type ), true ) ) : array();
+		if ( ! $tax || array() === $on ) {
+			return array();
+		}
+		$children = get_term_children( $term_id, $tax->name );
+		$ids      = get_objects_in_term( array_merge( array( $term_id ), is_array( $children ) ? $children : array() ), $tax->name );
+		return is_array( $ids ) ? array_values( array_map( 'intval', $ids ) ) : array();
+	}
 }

@@ -10,6 +10,8 @@ declare(strict_types=1);
 
 namespace ZeroLingua\Wpml;
 
+use ZeroLingua\Routing\RoutesCollector;
+
 final class PlanUrls {
 
 	public function __construct(
@@ -71,6 +73,10 @@ final class PlanUrls {
 				if ( ! $original instanceof \WP_Post || 'publish' !== $original->post_status ) {
 					continue;
 				}
+				$own = (string) $group['original']['lang'];
+				if ( $wpml_on ) {
+					do_action( 'wpml_switch_language', $own ); // its terms, read as the original has them
+				}
 				$native = $this->nativePath( $original );
 				foreach ( $langs as $lang ) {
 					$member = $lang === $group['original']['lang'] ? $group['original'] : null;
@@ -79,7 +85,7 @@ final class PlanUrls {
 							$member = $copy;
 						}
 					}
-					$zl = $this->predictPath( $original, $native, $lang, $default, $base_map[ 'post:' . $type ] ?? array(), (string) ( $bases[ 'post:' . $type ]['source'] ?? '' ), $post_slugs );
+					$zl = $this->predictPath( $original, $native, $lang, $default, $base_map[ 'post:' . $type ] ?? array(), (string) ( $bases[ 'post:' . $type ]['source'] ?? '' ), $post_slugs, $term_slugs );
 					if ( null === $member && 2 === $this->wpml->postTypeMode( $type ) ) {
 						// «Display as translated» with no copy: WPML answers under the
 						// language directory with the original's slug, and its own
@@ -94,6 +100,7 @@ final class PlanUrls {
 					if ( $wpml_on && null !== $member && 'publish' === get_post_status( $member['id'] ) ) {
 						do_action( 'wpml_switch_language', $lang );
 						$wpml = self::relative( (string) get_permalink( $member['id'] ), $home );
+						do_action( 'wpml_switch_language', $own );
 					}
 					$this->compareUrl( $rows, $summary, $type, $original->ID, $lang, $wpml, $zl, $wpml_on );
 				}
@@ -186,7 +193,6 @@ final class PlanUrls {
 
 	/** The path WordPress itself gives a post, before any language plugin touches it. */
 	private function nativePath( \WP_Post $post ): string {
-		global $wp_rewrite;
 		$front_id = get_option( 'page_on_front' );
 		if ( 'page' === get_option( 'show_on_front' ) && ( is_numeric( $front_id ) ? (int) $front_id : 0 ) === $post->ID ) {
 			return '';
@@ -196,14 +202,48 @@ final class PlanUrls {
 		}
 		if ( 'post' === $post->post_type ) {
 			$perm = get_option( 'permalink_structure' );
-			return trim( str_replace( '%postname%', $post->post_name, is_scalar( $perm ) ? (string) $perm : '' ), '/' );
+			$perm = is_scalar( $perm ) ? (string) $perm : '';
+			$swap = array( '%postname%' => $post->post_name, '%post_id%' => (string) $post->ID, '%category%' => str_contains( $perm, '%category%' ) ? implode( '/', array_keys( self::termChain( $post, 'category' ) ) ) : '' );
+			foreach ( array( '%year%' => 0, '%monthnum%' => 5, '%day%' => 8 ) as $tag => $at ) {
+				$swap[ $tag ] = substr( $post->post_date, $at, 0 === $at ? 4 : 2 );
+			}
+			return trim( strtr( $perm, $swap ), '/' );
 		}
-		$struct = $wp_rewrite instanceof \WP_Rewrite ? (string) $wp_rewrite->get_extra_permastruct( $post->post_type ) : '';
+		$struct = RoutesCollector::struct( $post->post_type );
 		if ( '' === $struct ) {
 			return '';
 		}
 		$slug = is_post_type_hierarchical( $post->post_type ) ? (string) get_page_uri( $post ) : $post->post_name;
-		return trim( str_replace( '%' . $post->post_type . '%', $slug, $struct ), '/' );
+		$swap = array( '%' . $post->post_type . '%' => $slug );
+		foreach ( RoutesCollector::namedTaxonomies( $post->post_type ) as $taxonomy ) {
+			$swap[ '%' . $taxonomy . '%' ] = implode( '/', array_keys( self::termChain( $post, $taxonomy ) ) );
+		}
+		return trim( (string) preg_replace( '#/+#', '/', strtr( $struct, $swap ) ), '/' );
+	}
+
+	/** @return array<string,int> slug => term id: the term a permalink takes (the deepest, then the oldest; of a post's categories, the oldest) unless its own hook picks another (an SEO plugin's main category), ancestors first */
+	private static function termChain( \WP_Post $post, string $taxonomy ): array {
+		$terms = get_the_terms( $post->ID, $taxonomy );
+		$core  = 'post' === $post->post_type; // get_permalink()'s own rule for %category%, the default one when it has none
+		if ( $core && ! is_array( $terms ) ) {
+			$default = get_option( 'default_category' );
+			$terms   = array_filter( array( get_term( is_numeric( $default ) ? (int) $default : 0, $taxonomy ) ), static fn( $t ): bool => $t instanceof \WP_Term );
+		}
+		if ( ! is_array( $terms ) || array() === $terms ) {
+			return array();
+		}
+		usort( $terms, static fn( \WP_Term $a, \WP_Term $b ): int => array( $core ? 0 : $b->parent, $a->term_id ) <=> array( $core ? 0 : $a->parent, $b->term_id ) );
+		$hook = $core && 'category' === $taxonomy ? 'post_link_category' : ( 'product_cat' === $taxonomy ? 'wc_product_post_type_link_product_cat' : '' );
+		$main = '' === $hook ? $terms[0] : get_term( apply_filters( $hook, $terms[0], $terms, $post ) ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals -- core's and WooCommerce's own; a term or its id, as core takes it
+		$main = $main instanceof \WP_Term ? $main : $terms[0];
+		$out  = array();
+		foreach ( array_reverse( array_merge( array( $main->term_id ), get_ancestors( $main->term_id, $taxonomy, 'taxonomy' ) ) ) as $id ) {
+			$term = get_term( (int) $id );
+			if ( $term instanceof \WP_Term ) {
+				$out[ $term->slug ] = $term->term_id;
+			}
+		}
+		return $out;
 	}
 
 	/**
@@ -212,28 +252,35 @@ final class PlanUrls {
 	 *
 	 * @param array<string,string>            $type_bases lang => the post type's translated base
 	 * @param array<int,array<string,string>> $post_slugs canonical post id => lang => copy slug
+	 * @param array<int,array<string,string>> $term_slugs canonical term id => lang => copy slug
 	 */
-	private function predictPath( \WP_Post $original, string $native, string $lang, string $default, array $type_bases, string $source_base, array $post_slugs ): string {
+	private function predictPath( \WP_Post $original, string $native, string $lang, string $default, array $type_bases, string $source_base, array $post_slugs, array $term_slugs ): string {
 		if ( '' === $native ) {
 			return $lang === $default ? '' : $lang . '/';
 		}
 		$segments = explode( '/', $native );
 		$chain    = array_reverse( get_post_ancestors( $original ) );
 		$chain[]  = $original->ID;
-		$offset   = count( $segments ) - count( $chain );
-		if ( $lang !== $default ) {
-			// Swap the post's own slug, and each ancestor's for a hierarchical type.
-			foreach ( $chain as $i => $post_id ) {
-				$index = $offset + $i;
-				if ( $index >= 0 && isset( $post_slugs[ $post_id ][ $lang ] ) ) {
-					$segments[ $index ] = $post_slugs[ $post_id ][ $lang ];
-				}
-			}
+		// Its own slug, after each ancestor's for a hierarchical type; none where the address carries the ID alone.
+		$own    = RoutesCollector::ownSegment( $segments, $original->post_name );
+		$offset = null === $own ? count( $segments ) : max( 0, $own + 1 - count( $chain ) );
+		foreach ( null === $own || $lang === $default ? array() : $chain as $i => $post_id ) {
+			$segments[ $offset + $i ] = $post_slugs[ $post_id ][ $lang ] ?? $segments[ $offset + $i ];
 		}
-		// The type's base among the leading static segments.
-		for ( $i = 0; $i < $offset; $i++ ) {
-			if ( '' !== $source_base && $segments[ $i ] === $source_base && isset( $type_bases[ $lang ] ) ) {
-				$segments[ $i ] = $type_bases[ $lang ];
+		$terms = array();
+		foreach ( RoutesCollector::namedTaxonomies( $original->post_type ) as $taxonomy ) {
+			$terms += self::termChain( $original, $taxonomy );
+		}
+		// The type's base among the leading static segments, and on both sides of its slug the terms the address carries.
+		$fixed = RoutesCollector::fixedSegments( $original->post_type, $offset );
+		foreach ( array_keys( $segments ) as $i ) {
+			if ( null !== $own && $i >= $offset && $i <= $own ) {
+				continue;
+			}
+			if ( $i < $fixed ) {
+				$segments[ $i ] = '' !== $source_base && $segments[ $i ] === $source_base ? $type_bases[ $lang ] ?? $segments[ $i ] : $segments[ $i ];
+			} elseif ( $lang !== $default && isset( $terms[ $segments[ $i ] ] ) ) {
+				$segments[ $i ] = $term_slugs[ $terms[ $segments[ $i ] ] ][ $lang ] ?? $segments[ $i ];
 			}
 		}
 		$path = implode( '/', $segments );

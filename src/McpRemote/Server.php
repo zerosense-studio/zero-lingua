@@ -168,11 +168,13 @@ final class Server {
 	/**
 	 * Send an empty body for HTTP 202 notification responses instead of JSON-encoding `null`.
 	 *
+	 * @param mixed            $served
 	 * @param mixed            $result
 	 * @param \WP_REST_Request $request
 	 * @param mixed            $server
+	 * @return mixed
 	 */
-	public function serveEmptyAccepted( bool $served, $result, $request, $server ): bool {
+	public function serveEmptyAccepted( $served, $result, $request, $server ) {
 		unset( $server );
 		if ( ! $served && self::ROUTE_NAMESPACE . self::ROUTE === ltrim( (string) $request->get_route(), '/' ) && $result instanceof \WP_REST_Response && 202 === $result->get_status() && null === $result->get_data() ) {
 			return true;

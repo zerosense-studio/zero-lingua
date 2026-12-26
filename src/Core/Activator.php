@@ -95,6 +95,10 @@ final class Activator {
 		// …and «has this site restricted any content to some languages?», which the
 		// serving guard, the listings and the menus read on every request.
 		add_option( Persisted::POST_ABSENT_ON, 0, '', true );
+		add_option( Persisted::ID_ALIASES_ON, 0, '', true );
+		add_option( Persisted::SERVING_GEN, '1', '', true );
+		add_option( Persisted::ROUTES_GEN, 1, '', true );
+		add_option( Persisted::TERM_ROUTES_GEN, 1, '', true );
 		// …and «is a translation saved back as the original?» (Store\SavedBack), read by every wp-admin page.
 		add_option( Persisted::SAVED_BACK_ON, 0, '', true );
 

@@ -458,7 +458,7 @@ final class Commands {
 				home_url()
 			)
 		);
-		\WP_CLI::confirm( 'Write it?', $assoc_args );
+		self::confirm( 'Write it?', $assoc_args );
 
 		$result  = $this->io->import( $content, $format, $file, $lang );
 		$error   = (string) ( $result['error'] ?? '' );
@@ -533,7 +533,7 @@ final class Commands {
 			\WP_CLI::success( 'Dry run: nothing was re-collected.' );
 			return;
 		}
-		\WP_CLI::confirm( 'Run it now?', $assoc_args );
+		self::confirm( 'Run it now?', $assoc_args );
 		$done = $this->recollector->drain();
 		if ( $this->recollector->pending() ) {
 			// drain() returns on 0 rather than spinning: either another runner holds
@@ -828,6 +828,24 @@ final class Commands {
 		return 0 === get_current_user_id()
 			? sprintf( 'wp-cli runs as nobody, and "%s" needs the %s capability. Re-run with --user=<id|login|email>.', $verb, $cap )
 			: sprintf( 'This user may not %s: the %s capability is missing.', $verb, $cap );
+	}
+
+	/**
+	 * WP-CLI's confirm(), which waits for ever where nobody can answer: a script gets two seconds to have
+	 * said «y» (`echo y |`), then the way to say it.
+	 *
+	 * @param array<string,mixed> $assoc_args
+	 */
+	public static function confirm( string $question, array $assoc_args = array() ): void {
+		if ( ! empty( $assoc_args['yes'] ) || stream_isatty( STDIN ) ) {
+			\WP_CLI::confirm( $question, $assoc_args );
+			return;
+		}
+		$read = array( STDIN );
+		$none = null;
+		if ( 1 !== stream_select( $read, $none, $none, 2 ) || 'y' !== strtolower( trim( (string) fgets( STDIN ) ) ) ) {
+			\WP_CLI::error( $question . ' Nobody here to answer: nothing was written. Add --yes.' );
+		}
 	}
 
 	/**

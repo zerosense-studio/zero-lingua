@@ -74,7 +74,7 @@ final class EtchParagraph {
 		}
 		$b_attrs = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
 		$tag     = is_scalar( $b_attrs['tag'] ?? null ) ? strtolower( (string) $b_attrs['tag'] ) : '';
-		if ( '' === $tag || ! in_array( $tag, ClassicContent::unitTags(), true ) ) {
+		if ( '' === $tag || ! ClassicContent::isUnitTag( $tag ) ) {
 			return null;
 		}
 		$children = $block['innerBlocks'] ?? array();
@@ -164,15 +164,14 @@ final class EtchParagraph {
 	/**
 	 * A translation of the unit, cut into pieces in the TRANSLATION's order.
 	 *
-	 * @param array<string,mixed> $block      The SOURCE element, as parsed.
-	 * @param string              $translated The translation as swap() receives it (HTML, post-kses).
-	 * @param int[]|null          $openers    Source wrapper (1-based) each translation tag IS, from `mark_order`
-	 *                                        (PLAN-DEUDA D60). Null: renumber() reads them, in order.
-	 * @return array<int,array{index:int|null,text:string}>|null `index` is the source wrapper (null =
-	 *         prose), `text` decoded with its own whitespace. Null serves the source.
+	 * @param array<string,mixed>                                                                                                      $block      The SOURCE element, as parsed.
+	 * @param string                                                                                                                   $translated The translation as swap() receives it (HTML, post-kses).
+	 * @param int[]|null                                                                                                               $openers    Source wrapper (1-based) each translation tag IS, from `mark_order` (PLAN-DEUDA D60).
+	 * @param array{html:string,runs:array<int,array{path:string,text:string,lead:string,trail:string,index:int|null}>,tags:array<int,string>}|null $source     Pre-composed source from compose(), when the caller already computed it.
+	 * @return array<int,array{index:int|null,text:string}>|null `index` is the source wrapper (null = prose), `text` decoded with its own whitespace. Null serves the source.
 	 */
-	public function split( array $block, string $translated, ?array $openers = null ): ?array {
-		$source = $this->compose( $block );
+	public function split( array $block, string $translated, ?array $openers = null, ?array $source = null ): ?array {
+		$source ??= $this->compose( $block );
 		if ( null === $source ) {
 			return null;
 		}
@@ -251,12 +250,12 @@ final class EtchParagraph {
 		$blank = '' === trim( $content );
 		$row   = false;
 		if ( ! $blank ) {
-			$unit        = $this->extractor->unit( $content );
-			[ , $found ] = $this->hasher->skeleton( $content );
+			$unit  = $this->extractor->unit( $content );
+			$found = null !== $unit ? $unit['placeholders'] : $this->hasher->skeleton( $content )[1];
 			if ( ! $allow_placeholders && array() !== $found ) {
 				return null;
 			}
-			$row = ( null !== $unit && ( $allow_placeholders || array() === $unit['placeholders'] ) )
+			$row = ( null !== $unit && ( $allow_placeholders || array() === $found ) )
 				|| ( $allow_placeholders && array() !== $found );
 		}
 		$lead  = substr( $content, 0, strlen( $content ) - strlen( ltrim( $content ) ) );

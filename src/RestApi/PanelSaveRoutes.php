@@ -231,7 +231,15 @@ final class PanelSaveRoutes {
 		/** @var array<string,array<string,array<string,mixed>|null>> lang => key => row */
 		$cleared_rows = array();
 
-		$media = new MediaLibrary();
+		$media      = new MediaLibrary();
+		$bh         = array_values( array_unique( array_filter( array_map( static fn( $e ): string => is_array( $e ) && ! empty( $e['hash'] ) ? self::str( $e['hash'] ) : '', $entries ) ) ) );
+		$primed_src = count( $bh ) > 1 ? $this->tm->sources()->primeSourceRows( $bh ) : array();
+		$batch_rows = count( $bh ) > 1 ? $this->tm->rows()->translationRowsForHashes( $bh ) : array();
+		$dirty_rows = array();
+		if ( count( $bh ) > 1 ) {
+			$this->authz->primeApproval( $bh );
+		}
+		try {
 		foreach ( $entries as $idx => $entry ) {
 			$idx     = (int) $idx;
 			$entry   = is_array( $entry ) ? $entry : array();
@@ -243,7 +251,7 @@ final class PanelSaveRoutes {
 			$by_hash = ! empty( $entry['hash'] );
 			// The SLOT this entry addresses, or null for the default translation. Only on a
 			// BY-HASH entry; refuse a slot too long for Gates::slotContext() so it never falls back to ''.
-			$slot    = ( $by_hash && isset( $entry['slot'] ) ) ? sanitize_text_field( self::str( $entry['slot'] ) ) : null;
+			$slot    = ( $by_hash && isset( $entry['slot'] ) ) ? RequestText::slot( $entry['slot'] ) : null;
 			if ( null !== $slot && '' !== trim( $slot ) && ( '' === Gates::slotContext( $slot ) || ! Authz::canEditSlot( $slot ) ) ) {
 				++$skipped;
 				$skipped_at[]        = $idx;
@@ -263,7 +271,9 @@ final class PanelSaveRoutes {
 			$src_skeleton = null;
 			if ( $addressable && $by_hash ) {
 				$hash         = self::str( $entry['hash'] );
-				$src_skeleton = $this->tm->rows()->sourcesForHashes( array( $hash ) )[ $hash ] ?? null;
+				$src_skeleton = array() !== $primed_src
+					? $this->tm->sources()->primedSource( $hash )
+					: ( $this->tm->rows()->sourcesForHashes( array( $hash ) )[ $hash ] ?? null );
 			} elseif ( $addressable && ! $clear ) {
 				$source = trim( self::str( $entry['source'] ?? '' ) );
 				if ( '' !== $source ) {
@@ -285,10 +295,15 @@ final class PanelSaveRoutes {
 			// Bind both the decision and the conditional write to the snapshot checked against seen.
 			$check = $addressable && $by_hash && $source_known && is_string( $entry['seen'] ?? null )
 				? $this->rows->seenCheck( $hash, $lang, (string) $slot, $entry['seen'], true ) : null;
-			$now      = $check['changed'] ?? null;
-			$expected = $check['row'] ?? null;
-			$prior    = null === $check && $addressable && $source_known
-				? ( $this->tm->rows()->translationMetaFor( $hash, (string) $slot )[ $lang ] ?? null ) : null;
+			$now         = $check['changed'] ?? null;
+			$expected    = $check['row'] ?? null;
+			$use_batch   = array() !== $primed_src && null === $check && $addressable && $source_known
+				&& ( null === $slot || '' === $slot ) && ! isset( $dirty_rows[ $hash . "\0" . $lang ] );
+			$br          = $use_batch ? ( $batch_rows[ $hash ][ $lang ] ?? null ) : null;
+			$prior       = $use_batch
+				? ( null === $br ? null : array( 'review' => $br['review'], 'origin' => $br['origin'], 'model' => $br['ai_model'] ?? '' ) )
+				: ( null === $check && $addressable && $source_known
+					? ( $this->tm->rows()->translationMetaFor( $hash, (string) $slot )[ $lang ] ?? null ) : null );
 			$prev_review = $expected['review'] ?? $prior['review'] ?? '';
 			$prev_origin = $expected['origin'] ?? $prior['origin'] ?? '';
 			$prev_model  = $expected['ai_model'] ?? $prior['model'] ?? null;
@@ -329,7 +344,7 @@ final class PanelSaveRoutes {
 				)
 				+ $verdicts,
 				// «Lock» keeps a person's translation from the AI, and an agent is AI (0.13): as translate_set.
-				array( 'prev_review' => $prev_review, 'locked' => ! $by_person && $source_known && $this->tm->rows()->isTranslationLocked( $hash, $lang, $slot ) ),
+				array( 'prev_review' => $prev_review, 'locked' => ! $by_person && $source_known && ( $use_batch ? (bool) ( $br['locked'] ?? false ) : $this->tm->rows()->isTranslationLocked( $hash, $lang, $slot ) ) ),
 				array(
 					'can_approve'   => $can_approve,
 					'want_draft'    => $want_draft,
@@ -348,7 +363,9 @@ final class PanelSaveRoutes {
 				continue;
 			}
 			if ( 'delete' === $decision['action'] ) {
-				$before = null === $check ? $this->tm->rows()->rowForUndo( $hash, $lang, $slot ) : $expected;
+				$before = null !== $check ? $expected : ( $use_batch
+					? ( null === $br ? null : array( 'text' => $br['text'], 'origin' => $br['origin'], 'review' => $br['review'], 'locked' => $br['locked'], 'ai_model' => $br['ai_model'], 'updated_at' => $br['updatedAt'] ) )
+					: $this->tm->rows()->rowForUndo( $hash, $lang, $slot ) );
 				// The store may still decline (the row vanished mid-request); a
 				// removal that did not happen is a refusal, exactly as before.
 				if ( ( null !== $check && null === $expected ) || ! $this->tm->writer()->deleteTranslation( $hash, $lang, $slot, $expected ) ) {
@@ -357,6 +374,7 @@ final class PanelSaveRoutes {
 					continue;
 				}
 				++$cleared;
+				$dirty_rows[ $hash . "\0" . $lang ] = true;
 				$wrote_langs[ $lang ] = true;
 				$cleared_rows[ $lang ][ \ZeroLingua\Selector\UndoLedger::key( $hash, $slot ) ] ??= $before;
 				continue;
@@ -375,16 +393,19 @@ final class PanelSaveRoutes {
 				}
 				$any_draft            = $any_draft || ! TranslationMemory::isApprovedState( $kept['review'] );
 				$last_origin          = $kept['origin'];
-				$kept_at[ $idx ]      = $kept['review'];
-				$wrote_langs[ $lang ] = true;
+				$kept_at[ $idx ]                    = $kept['review'];
+				$dirty_rows[ $hash . "\0" . $lang ] = true;
+				$wrote_langs[ $lang ]               = true;
 				++$saved;
 				continue;
 			}
 			$existing = $expected['text'] ?? null;
 			if ( null === $check ) {
-				$existing = null === $slot || '' === $slot
-					? ( $this->tm->rows()->translationsFor( $hash )[ $lang ] ?? null )
-					: ( $this->tm->rows()->slotTranslationsFor( $hash, (string) $slot )[ $lang ] ?? null );
+				$existing = $use_batch
+					? ( $br['text'] ?? null )
+					: ( null === $slot || '' === $slot
+						? ( $this->tm->rows()->translationsFor( $hash )[ $lang ] ?? null )
+						: ( $this->tm->rows()->slotTranslationsFor( $hash, (string) $slot )[ $lang ] ?? null ) );
 			}
 			// An agent's text a reader would call the same (folded, textChanged()) writes nothing: not
 			// the text, the origin nor the state, whatever that state is (Marco, 14-11).
@@ -415,8 +436,9 @@ final class PanelSaveRoutes {
 				} elseif ( $decision['unpublishes'] ) {
 					++$unpublished;
 				}
-				$last_origin          = $origin;
-				$wrote_langs[ $lang ] = true;
+				$last_origin                        = $origin;
+				$dirty_rows[ $hash . "\0" . $lang ] = true;
+				$wrote_langs[ $lang ]               = true;
 				++$saved;
 				// The automatic «hand» lock on this (hash, language, slot): a person changed
 				// the text, so no re-translate may overwrite it. Only for someone who could
@@ -443,28 +465,34 @@ final class PanelSaveRoutes {
 				$skipped_at[] = $idx;
 			}
 		}
+		} finally {
+			$this->tm->sources()->unprimeSourceRows( $primed_src );
+		}
 
 		// Effective review for the panel: 'approved' only when at least one entry was
 		// saved and none were downgraded; any downgrade shows the conservative
 		// "needs review" so the UI never optimistically claims published.
 		$review = ( $saved > 0 && ! $any_draft ) ? 'approved' : 'draft';
-		// The document's fresh completeness when the caller named one, for the language
-		// actually WRITTEN (entries may name their own); a mixed-language batch reports
-		// none.
+		// Repaint first: PanelRepaint::repaint() primes the post for every target language,
+		// so completeness() below reads the primed map with zero extra COUNT(*) queries.
+		$repaint_id = self::str( $request->get_param( 'id' ) );
+		$repaint    = '' !== $repaint_id
+			? array( 'items' => $this->repaint->repaintAddress( $repaint_id, self::str( $request->get_param( 'kind' ) ) ) )
+			: array();
 		$post_id = self::num( $request->get_param( 'post_id' ) );
 		$counts  = null;
 		if ( $post_id && 1 === count( $wrote_langs ) ) {
-			$counts = $this->status->completeness( $post_id, (string) array_key_first( $wrote_langs ) );
+			$wrote_lang = (string) array_key_first( $wrote_langs );
+			if ( '' === $repaint_id ) {
+				$this->status->primeRows( array( $post_id ), array( $wrote_lang ), false );
+			}
+			$counts = $this->status->completeness( $post_id, $wrote_lang );
 		}
 		if ( array() !== $set_aside_at ) {
 			// The wp-admin notice counts what is set aside, and it follows the panel exactly
 			// as it follows the command (Cli\Commands::set_aside).
 			IdentityRekey::refreshSummary( $this->tm );
 		}
-		$repaint_id = self::str( $request->get_param( 'id' ) );
-		$repaint    = '' !== $repaint_id
-			? array( 'items' => $this->repaint->repaintAddress( $repaint_id, self::str( $request->get_param( 'kind' ) ) ) )
-			: array();
 		return rest_ensure_response(
 			$repaint + array(
 				'saved'        => $saved,
@@ -553,7 +581,7 @@ final class PanelSaveRoutes {
 	public function discardSetAside( $request ): \WP_REST_Response {
 		$hash  = self::str( $request->get_param( 'hash' ) );
 		$lang  = sanitize_key( self::str( $request->get_param( 'lang' ) ) );
-		$slot  = sanitize_text_field( self::str( $request->get_param( 'slot' ) ) );
+		$slot  = RequestText::slot( $request->get_param( 'slot' ) );
 		$entry = $this->tm->setAside()->setAsideOf( $hash, self::str( $request->get_param( 'id' ) ) );
 		if ( null === $entry
 			|| self::str( $entry['lang'] ?? null ) !== $lang
@@ -604,7 +632,7 @@ final class PanelSaveRoutes {
 	 * @return bool|\WP_Error
 	 */
 	public function canDiscardSetAsideReq( $request ) {
-		if ( ! Authz::translator() || ! $this->authz->canTranslateHash( RequestText::param( $request, 'hash' ) ) || ! Authz::canEditSlot( RequestText::param( $request, 'slot' ) ) ) {
+		if ( ! Authz::translator() || ! $this->authz->canTranslateHash( RequestText::param( $request, 'hash' ) ) || ! Authz::canEditSlot( RequestText::slot( $request->get_param( 'slot' ) ) ) ) {
 			return false;
 		}
 		return RateLimit::check( 'write' );
@@ -633,15 +661,20 @@ final class PanelSaveRoutes {
 			}
 			$allowed = array_fill_keys( $this->repaint->contextHashes( $post_id ), true );
 		}
-		$computed = array();
-		$hashes   = array();
-		foreach ( (array) $request->get_param( 'entries' ) as $idx => $entry ) {
+		$computed    = array();
+		$hashes      = array();
+		$raw_entries = (array) $request->get_param( 'entries' );
+		$pre_hashes  = array_values( array_filter( array_map( static fn( $e ): string => is_array( $e ) && ! empty( $e['hash'] ) ? RequestText::text( $e['hash'] ) : '', $raw_entries ) ) );
+		if ( count( $pre_hashes ) > 1 ) {
+			$this->authz->primeApproval( $pre_hashes );
+		}
+		foreach ( $raw_entries as $idx => $entry ) {
 			if ( ! is_array( $entry ) ) {
 				return false;
 			}
 			if ( ! empty( $entry['hash'] ) ) {
 				$hash = RequestText::text( $entry['hash'] );
-				$slot = isset( $entry['slot'] ) ? sanitize_text_field( RequestText::text( $entry['slot'] ) ) : '';
+				$slot = isset( $entry['slot'] ) ? RequestText::slot( $entry['slot'] ) : '';
 				if ( ! $this->authz->canTranslateHash( $hash ) || ( null !== $allowed && ! isset( $allowed[ $hash ] ) ) || ( '' !== $slot && ! Authz::canEditSlot( $slot ) ) ) {
 					return false;
 				}

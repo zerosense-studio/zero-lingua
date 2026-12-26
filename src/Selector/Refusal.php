@@ -19,12 +19,14 @@ final class Refusal {
 		'translate_tier',
 		'approve_tier',
 		'held_source_words',
+		'marks_differ',
 		'translation_locked',
 		'paragraph_atomic',
 		'source_locked',
 		'answer_refused',
 		'not_in_language',
 		'written_in',
+		'original_only',
 	);
 
 	/** How many refusals one answer carries; the rest are counted in `refused_total`. */
@@ -40,7 +42,7 @@ final class Refusal {
 	 * The marks that sit INSIDE a line of text (opening()): their edges join the words they wrap. Every other tag
 	 * — a paragraph, a list item, a heading, a `<br>`, an image — is an edge between words.
 	 */
-	private const INLINE = 'a|abbr|b|bdi|bdo|cite|code|data|del|dfn|em|font|i|ins|kbd|mark|q|s|samp|small|span|strong|sub|sup|time|u|var|wbr';
+	public const INLINE = 'a|abbr|b|bdi|bdo|cite|code|data|del|dfn|em|font|i|ins|kbd|mark|q|s|samp|small|span|strong|sub|sup|time|u|var|wbr';
 
 	/**
 	 * @param int|string                          $id
@@ -101,6 +103,8 @@ final class Refusal {
 				return __( 'This text is site-wide or shared with content you cannot publish, so an editor has to approve or lock it.', 'zero-lingua' );
 			case 'held_source_words':
 				return __( 'This paragraph still carries words of the original — review it on its own row before approving it.', 'zero-lingua' );
+			case 'marks_differ':
+				return __( 'Adjust its links or emphasis to match the original and save it: it goes live then.', 'zero-lingua' );
 			case 'translation_locked':
 				return __( 'This translation is locked against re-translation.', 'zero-lingua' );
 			case 'source_locked':
@@ -111,6 +115,8 @@ final class Refusal {
 				return __( 'This content does not exist in this language, so there is nothing to translate or approve there.', 'zero-lingua' );
 			case 'written_in':
 				return __( 'This content is written in this language already, so nothing is owed in it.', 'zero-lingua' );
+			case 'original_only':
+				return __( 'This kind of content is kept in the original (Settings → content), so nothing is owed in any language.', 'zero-lingua' );
 			case 'paragraph_atomic':
 				return __( 'A paragraph and its pieces are locked together, and part of it is not yours to lock — nothing of it was locked.', 'zero-lingua' );
 			default:

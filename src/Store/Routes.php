@@ -17,13 +17,11 @@ final class Routes extends RouteTable {
 	protected const ID                 = 'post_id';
 	protected const GROUP              = 'zl_routes';
 	protected const GEN                = Persisted::ROUTES_GEN;
+	protected const PACK_KIND          = 'p';
 	protected const RESOLVE_FILLS_MEMO = true;
 
 	/** What one pruneRetired() call takes at most: deleted posts, and copied rows. */
 	public const PRUNE_BATCH = 500;
-
-	/** Whether the cross-request cache generation was already bumped this request. */
-	protected static bool $gen_bumped = false;
 
 	protected static function table(): string {
 		return Schema::routes();
@@ -39,6 +37,9 @@ final class Routes extends RouteTable {
 	 * @param int[] $post_ids
 	 */
 	public function primeMissing( array $post_ids, string $lang ): void {
+		if ( null !== $this->routePack( false ) ) {
+			return;
+		}
 		$miss = $this->missingPairs( $post_ids, array( $lang ) )[ $lang ] ?? array();
 		if ( array() === $miss ) {
 			return;
@@ -49,6 +50,23 @@ final class Routes extends RouteTable {
 				$this->remember( $post_id, $lang, null );
 			}
 		}
+	}
+
+	/**
+	 * Source post_names of posts that carry a translated route in $lang (from OPcache pack), or null if unavailable.
+	 *
+	 * @return array<string,true>|null
+	 */
+	public function routedSourceSlugs( string $lang ): ?array {
+		$this->syncBlog();
+		if ( '' === $lang ) {
+			return array();
+		}
+		$pack = $this->routePack();
+		if ( null === $pack || ! isset( $pack['slugs'] ) ) {
+			return null;
+		}
+		return $pack['slugs'][ $lang ] ?? array();
 	}
 
 	/** Did this language's preload stop at the cap — so a route missing from the memo may still exist? */
@@ -64,6 +82,9 @@ final class Routes extends RouteTable {
 	 */
 	public function primePosts( array $post_ids ): void {
 		$this->syncBlog();
+		if ( null !== $this->routePack( false ) ) {
+			return;
+		}
 		$ids = array();
 		foreach ( $post_ids as $id ) {
 			$id = (int) $id;
@@ -101,7 +122,30 @@ final class Routes extends RouteTable {
 		if ( '' === $lang || array() === $paths ) {
 			return array();
 		}
-		$out = array();
+		$out  = array();
+		$pack = $this->routePack();
+		if ( null !== $pack ) {
+			$can_use = $pack['ascii'];
+			if ( ! $can_use ) {
+				$can_use = true;
+				foreach ( $paths as $p ) {
+					if ( 1 === preg_match( '/[^\x00-\x7F]/', $p ) ) {
+						$can_use = false;
+						break;
+					}
+				}
+			}
+			if ( $can_use ) {
+				$lang_paths = $pack['by_path'][ $lang ] ?? array();
+				foreach ( $paths as $p ) {
+					$ids = $lang_paths[ strtolower( $p ) ] ?? array();
+					if ( array() !== $ids ) {
+						$out[ $p ] = $ids[0];
+					}
+				}
+				return $out;
+			}
+		}
 		if ( isset( $this->preloaded[ $lang ] ) ) {
 			$want = array_flip( $paths );
 			$tail = '|' . $lang;
@@ -161,6 +205,9 @@ final class Routes extends RouteTable {
 				)
 			);
 		}
+		if ( $removed > 0 ) {
+			static::bumpGen();
+		}
 		return ( count( $gone ) < $batch && count( $copied ) < $batch ) || 0 === $removed;
 	}
 
@@ -169,6 +216,17 @@ final class Routes extends RouteTable {
 	 * Read by the Router ONLY after the live lookup has missed (live always wins).
 	 */
 	public function lookupOld( string $lang, string $full_path ): ?int {
+		$pack = $this->routePack();
+		if ( null !== $pack ) {
+			if ( ! $pack['has_old'] ) {
+				return null;
+			}
+			$trimmed = trim( $full_path, '/' );
+			if ( isset( $pack['old'] ) && ( $pack['ascii'] || 0 === preg_match( '/[^\x00-\x7F]/', $trimmed ) ) ) {
+				$ids = $pack['old'][ $lang ][ strtolower( $trimmed ) ] ?? array();
+				return $ids[0] ?? null;
+			}
+		}
 		$sql = self::retiredSql( $lang, $full_path, true );
 		if ( null === $sql ) {
 			return null;

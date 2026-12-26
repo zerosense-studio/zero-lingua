@@ -12,6 +12,7 @@ namespace ZeroLingua\Seo;
 
 use ZeroLingua\Admin\PostMetabox;
 use ZeroLingua\Lang\Context;
+use ZeroLingua\Store\PostAbsent;
 use ZeroLingua\Translate\Resolver;
 
 final class MetaApplier {
@@ -123,7 +124,7 @@ final class MetaApplier {
 						$tr = $this->applier->t( $val, $this->pid > 0 ? 'post:' . $this->pid . ':excerpt' : null );
 						return is_string( $tr ) ? $tr : $val;
 					}
-					return $val;
+					return 'auto_description' === $name ? $this->applier->slimAuto( $val, $this->inner->excerpt ?? '', $this->pid > 0 ? 'post:' . $this->pid . ':excerpt' : null ) : $val;
 				}
 			};
 		}
@@ -146,11 +147,26 @@ final class MetaApplier {
 						$tr = $this->applier->t( $val );
 						return is_string( $tr ) ? $tr : $val;
 					}
-					return $val;
+					return 'auto_description' === $name ? $this->applier->slimAuto( $val, $this->inner->description ?? '' ) : $val;
 				}
 			};
 		}
 		return $data;
+	}
+
+	/**
+	 * Slim SEO's automatic description: $from (the excerpt, the term's description) on one line and cut short, so its
+	 * hash is no longer $from's. A translation of the printed words first; else $from's, cut by the same hand.
+	 */
+	public function slimAuto( string $printed, mixed $from, ?string $slot = null ): string {
+		$own = $this->t( $printed, $printed === $from ? $slot : null );
+		$cut = array( '\SlimSEO\MetaTags\Helper', 'truncate' );
+		if ( ! is_string( $from ) || '' === $from || $own !== $printed || ! is_callable( $cut ) ) {
+			return is_string( $own ) ? $own : $printed;
+		}
+		$whole = $this->t( $from, $slot );
+		$short = $whole === $from ? $printed : $cut( $whole );
+		return is_string( $short ) ? $short : $printed;
 	}
 
 	/**
@@ -163,6 +179,9 @@ final class MetaApplier {
 	 * @return mixed
 	 */
 	public function noteRenderedSlimSeo( $content, $post ) {
+		if ( is_string( $content ) && $post instanceof \WP_Post && $this->context->translating() && OriginalOnly::covers( PostAbsent::POST, $post->ID ) ) {
+			$content = $this->context->atSource( static fn(): string => do_blocks( $content ) );
+		}
 		if (
 			$this->context->translating()
 			&& is_string( $content )

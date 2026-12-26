@@ -151,9 +151,24 @@ final class PassMemo {
 	 */
 	public function key( string $html, array $inputs ): string {
 		$context = hash_init( 'xxh128' );
-		hash_update( $context, $html );
+		hash_update( $context, self::stableHtml( $html ) );
 		hash_update( $context, "\0" . $this->generation() . "\0" . self::code() . "\0" . serialize( $inputs ) );
 		return hash_final( $context );
+	}
+
+	/**
+	 * Mask opaque `<script>` / `<style>` bodies by their byte length so fixed-width nonces and
+	 * timestamps keep cache hits while any byte-length shift still invalidates link offsets.
+	 */
+	private static function stableHtml( string $html ): string {
+		if ( false === stripos( $html, '<script' ) && false === stripos( $html, '<style' ) ) {
+			return $html;
+		}
+		return (string) preg_replace_callback(
+			'#(<(?:script|style)\b[^>]*>)(.*?)(</(?:script|style)\s*>)#is',
+			static fn( array $m ): string => $m[1] . "\0" . strlen( $m[2] ) . "\0" . $m[3],
+			$html
+		);
 	}
 
 	/**

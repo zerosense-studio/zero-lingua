@@ -1,7 +1,7 @@
 <?php
 /**
  * The site owner's small switches, in one autoloaded row (four are read on a served page): ai_batch,
- * fonts, update_stats, core_blocks, visitor_apart, browser_bar, return_bar, seam_exclusions, reviewer_types, never_fields, plus the WPML import's lists
+ * fonts, update_stats, core_blocks, visitor_apart, browser_bar, return_bar, seam_exclusions, reviewer_types, never_fields, original_only, plus the WPML import's lists
  * option_texts (Frontend\OptionTexts) and lang_meta (Frontend\PerLanguageMeta). Each filter still has
  * the last word: the stored value is its DEFAULT. A wp-config constant beats its switch, and the
  * drawer says so. Absent keys read as the defaults.
@@ -35,9 +35,12 @@ final class SiteOptions {
 		'return_bar'        => false,
 		'abilities_enabled' => true,
 		'mcp_remote'        => false,
+		'live_answers'      => true,
+		'live_texts'        => true,
 		'seam_exclusions'   => array(),
 		'reviewer_types'    => null, // null: every public type, new ones too
 		'never_fields'      => array(),
+		'original_only'     => array(),
 		'option_texts'      => array(),
 		'lang_meta'         => array(),
 		'lang_meta_types'   => array(),
@@ -103,6 +106,16 @@ final class SiteOptions {
 		return is_array( $stored ) && array() !== $stored;
 	}
 
+	/** Whether the answers a page's scripts ask for are translated (Live\Answers). */
+	public static function liveAnswers(): bool {
+		return (bool) self::all()['live_answers'];
+	}
+
+	/** Whether the texts chosen from a page's scripts are translated (Live\PageTexts). */
+	public static function liveTexts(): bool {
+		return (bool) self::all()['live_texts'];
+	}
+
 	/** Whether WordPress Abilities (6.9+) are registered for this site. */
 	public static function abilitiesEnabled(): bool {
 		return (bool) self::all()['abilities_enabled'];
@@ -122,6 +135,34 @@ final class SiteOptions {
 	public static function neverFields(): array {
 		$list = self::all()['never_fields'];
 		return is_array( $list ) ? self::parseNeverFields( $list ) : array();
+	}
+
+	/** @return list<string> the kinds of content kept in the original, `post:<type>` or `tax:<taxonomy>` (Seo\OriginalOnly). */
+	public static function originalOnly(): array {
+		$stored = function_exists( 'get_option' ) ? get_option( self::OPTION, array() ) : array();
+		$list   = is_array( $stored ) ? $stored['original_only'] ?? array() : array(); // not all(): asked per row of a list
+		return is_array( $list ) && array() !== $list ? array_values( array_filter( $list, static fn( $key ): bool => is_string( $key ) && 1 === preg_match( '/^(post|tax):[\w-]+$/', $key ) ) ) : array();
+	}
+
+	/** @param array<mixed> $keys originalOnly() exactly as given, also one whose plugin is off now: what an import's undo puts back */
+	public static function restoreOriginalOnly( array $keys ): void {
+		$stored = get_option( self::OPTION, array() );
+		if ( is_array( $stored ) && self::originalOnly() !== $keys ) {
+			update_option( self::OPTION, array( 'original_only' => array_values( $keys ) ) + $stored, true );
+		}
+	}
+
+	/** @return list<array{key:string,label:string}> what can be kept so: the types and taxonomies a visitor opens (a builder's templates are none), by their menu name. */
+	public static function originalOnlyChoices(): array {
+		$types = array_filter( get_post_types( array( 'public' => true ), 'objects' ), static fn( $t ): bool => is_post_type_viewable( $t ) && ! in_array( $t->name, array( 'attachment', 'bricks_template', 'elementor_library' ), true ) );
+		$taxes = array_filter( get_taxonomies( array( 'public' => true ), 'objects' ), static fn( $t ): bool => is_taxonomy_viewable( $t ) && ! in_array( $t->name, array( 'post_format', 'translation_priority' ), true ) && ! str_starts_with( $t->name, 'pa_' ) && array() !== array_intersect( (array) $t->object_type, array_keys( $types ) ) );
+		$out   = array();
+		foreach ( array( 'post' => $types, 'tax' => $taxes ) as $group => $objects ) {
+			foreach ( $objects as $name => $object ) {
+				$out[] = array( 'key' => $group . ':' . $name, 'label' => (string) $object->labels->name );
+			}
+		}
+		return $out;
 	}
 
 	/** @var array<string,true>|null «ns|key» of neverFields(), memoised for the per-leaf filter. */
@@ -261,7 +302,7 @@ final class SiteOptions {
 	public static function save( array $changes ): bool {
 		$next = self::all();
 		$was  = $next;
-		foreach ( array( 'ai_batch', 'fonts', 'update_stats', 'visitor_apart', 'foreign_default', 'browser_bar', 'return_bar', 'abilities_enabled', 'mcp_remote' ) as $key ) {
+		foreach ( array( 'ai_batch', 'fonts', 'update_stats', 'visitor_apart', 'foreign_default', 'browser_bar', 'return_bar', 'abilities_enabled', 'mcp_remote', 'live_answers', 'live_texts' ) as $key ) {
 			if ( array_key_exists( $key, $changes ) ) {
 				$next[ $key ] = (bool) $changes[ $key ];
 			}
@@ -275,6 +316,12 @@ final class SiteOptions {
 		if ( array_key_exists( 'never_fields', $changes ) ) {
 			$next['never_fields'] = self::parseNeverFields( (array) $changes['never_fields'] );
 			self::$never          = null;
+		}
+		if ( array_key_exists( 'original_only', $changes ) ) {
+			// One whose plugin is off for now is not on the list the owner saw: it stays.
+			$shown                 = array_column( self::originalOnlyChoices(), 'key' );
+			$asked                 = array_filter( (array) $changes['original_only'], 'is_string' );
+			$next['original_only'] = array_values( array_unique( array_merge( array_diff( self::originalOnly(), $shown ), array_intersect( $shown, $asked ) ) ) );
 		}
 		if ( array_key_exists( 'lang_fields', $changes ) ) {
 			[ $keys, $types ]        = self::parseLangFields( (array) $changes['lang_fields'] );

@@ -374,7 +374,7 @@ final class Status {
 	 * @param string[] $langs    The language codes the rows will be measured in.
 	 * @return array<int,string[]> post id => its hashes (postHashes()), for the caller to reuse
 	 */
-	public function primeRows( array $post_ids, array $langs ): array {
+	public function primeRows( array $post_ids, array $langs, bool $with_printed = true ): array {
 		$post_ids = array_values( array_unique( array_filter( array_map( 'intval', $post_ids ) ) ) );
 		if ( array() === $post_ids ) {
 			return array();
@@ -384,12 +384,24 @@ final class Status {
 		$all  = array();
 		foreach ( $post_ids as $post_id ) {
 			$sets[ $post_id ] = $this->postHashes( $post_id );
-			foreach ( array_merge( $sets[ $post_id ], ...array_map( fn( string $code ): array => $this->pageHashes( $post_id, $code )[0], $langs ) ) as $hash ) {
-				$all[ (string) $hash ] = true;   // …and what each language of it prints (pageHashes())
+			$row_hashes       = $with_printed
+				? array_merge( $sets[ $post_id ], ...array_map( fn( string $code ): array => $this->pageHashes( $post_id, $code )[0], $langs ) )
+				: $sets[ $post_id ];
+			foreach ( $row_hashes as $hash ) {
+				$all[ (string) $hash ] = true;
 			}
 		}
 		$this->primeHashes( array_keys( $all ), $langs );
 		return $sets;
+	}
+
+	/**
+	 * Whether each of these terms exists in each language, read once for a list: completenessOf() asks per term.
+	 *
+	 * @param array<mixed> $terms
+	 */
+	public function primeTerms( array $terms ): void {
+		$this->languages?->prime( PostAbsent::TERM, array_map( static fn( mixed $t ): int => $t instanceof \WP_Term ? $t->term_id : 0, $terms ) );
 	}
 
 	/**
@@ -445,14 +457,14 @@ final class Status {
 	/**
 	 * The state of a post in one language, the one function every surface reads (decision 16): its own
 	 * text's counts and, for a page whose loops show posts, `shown` and `loops` (those owing work, by
-	 * postsOwedAmong()), from what Admin\LoopShown stored. A language the post does not owe (absent,
-	 * or written in it; Lang\ContentLanguages) is «nothing owed» before anything is read.
+	 * postsOwedAmong()), from what Admin\LoopShown stored. A language the post or term does not owe
+	 * (Lang\ContentLanguages::refusal()) is «nothing owed» before anything is read.
 	 *
 	 * @param string[] $hashes
 	 * @return array{total:int,translated:int,approved:int,unread?:int,shown?:int,loops?:int[],loopsDrafts?:int[]}
 	 */
-	public function completenessOf( array $hashes, string $lang, int $post_id = 0 ): array {
-		if ( $post_id > 0 && null !== $this->languages && null !== $this->languages->refusal( PostAbsent::POST, $post_id, $lang ) ) {
+	public function completenessOf( array $hashes, string $lang, int $post_id = 0, int $term_id = 0 ): array {
+		if ( null !== $this->languages && null !== $this->languages->refusal( $term_id > 0 ? PostAbsent::TERM : PostAbsent::POST, $term_id > 0 ? $term_id : $post_id, $lang ) ) {
 			return array( 'total' => 0, 'translated' => 0, 'approved' => 0 );
 		}
 		$c     = $this->own( $hashes, $lang, $post_id );

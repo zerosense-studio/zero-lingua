@@ -132,15 +132,19 @@ final class OptionTexts {
 		}
 		$texts = array();
 		$urls  = array();
+		$keys  = array();
 		foreach ( $paths as $path => $kind ) {
-			$leaf = self::dig( $value, self::keys( $path ) );
+			$path_str = (string) $path;
+			$k        = self::keys( $path_str );
+			$leaf     = self::dig( $value, $k );
 			if ( ! is_string( $leaf ) || '' === trim( $leaf ) ) {
 				continue;
 			}
+			$keys[ $path_str ] = $k;
 			if ( self::URL === $kind ) {
-				$urls[ (string) $path ] = $leaf;
+				$urls[ $path_str ] = $leaf;
 			} else {
-				$texts[ (string) $path ] = $leaf;
+				$texts[ $path_str ] = $leaf;
 			}
 		}
 		$out = $value;
@@ -149,7 +153,7 @@ final class OptionTexts {
 			foreach ( $texts as $path => $text ) {
 				$translated = ( $this->translate )( $text, $lang );
 				if ( null !== $translated && $translated !== $text ) {
-					$out = self::put( $out, self::keys( $path ), $translated );
+					$out = self::put( $out, $keys[ $path ], $translated );
 					$this->shown[ $option ][ (string) $path ][ $translated ] = $text;
 				}
 			}
@@ -158,7 +162,7 @@ final class OptionTexts {
 			$localized = ( $this->localize )( array_values( array_unique( $urls ) ), $lang );
 			foreach ( $urls as $path => $url ) {
 				if ( isset( $localized[ $url ] ) && (string) $localized[ $url ] !== $url ) {
-					$out = self::put( $out, self::keys( $path ), (string) $localized[ $url ] );
+					$out = self::put( $out, $keys[ $path ], (string) $localized[ $url ] );
 					$this->shown[ $option ][ (string) $path ][ (string) $localized[ $url ] ] = $url;
 				}
 			}

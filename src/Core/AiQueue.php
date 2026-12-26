@@ -29,6 +29,12 @@ final class AiQueue {
 	/** WP-cron continuation while jobs remain. */
 	public const EVENT = Persisted::AI_QUEUE_RUN;
 
+	/** The runner's second alarm, set before each step: a process killed inside one arms nothing itself. */
+	public const WATCH = Persisted::AI_QUEUE_WATCH;
+
+	/** When it rings: past what a step may take (runFromCron()). The lock keeps it off a step still alive. */
+	private const WATCH_DELAY = 15 * MINUTE_IN_SECONDS;
+
 	/** Seconds of model calls per cron run — checked BETWEEN steps; a step that began finishes. */
 	public const CRON_BUDGET = 20;
 
@@ -114,6 +120,7 @@ final class AiQueue {
 	public function register(): void {
 		add_action( 'admin_init', array( $this, 'runFromAdmin' ) );
 		add_action( self::EVENT, array( $this, 'runFromCron' ) );
+		add_action( self::WATCH, array( $this, 'runFromCron' ) );
 		add_action( 'transition_post_status', array( $this, 'onTransition' ), 10, 3 );
 		// RUNG 5's OWN ENTRY. The seam announces at `shutdown`, once per request,
 		// with the batch — so this is a listener on somebody else's shutdown, not a
@@ -509,7 +516,7 @@ final class AiQueue {
 		foreach ( $jobs as $job ) {
 			$queued += is_array( $job ) ? count( (array) ( $job['hashes'] ?? array() ) ) + count( (array) ( $job['texts']['items'] ?? array() ) ) : 0;
 		}
-		$next  = wp_next_scheduled( self::EVENT );
+		$next  = wp_next_scheduled( self::EVENT ) ?: wp_next_scheduled( self::WATCH );
 		$aside = $every || current_user_can( 'manage_options' ) ? $this->aside() : array();
 		return array(
 			'queued'  => $queued,
@@ -690,6 +697,7 @@ final class AiQueue {
 		$this->rows()->markActive( false );
 		delete_option( self::STATE_OPTION );
 		wp_clear_scheduled_hook( self::EVENT );
+		wp_clear_scheduled_hook( self::WATCH );
 	}
 
 	/* ------------------------------------------------------------ runners -- */
@@ -745,11 +753,30 @@ final class AiQueue {
 			$this->rows()->scheduleContinuation( $row['retry_at'] - time() );
 			return 0;
 		}
-		if ( ! $this->rows()->pending() || ! Lock::take( 'zl_ai_queue_' ) ) {
+		if ( ! $this->rows()->pending() ) {
+			return 0;
+		}
+		if ( ! Lock::take( 'zl_ai_queue_' ) ) {
+			// This run may be the second alarm itself, spent on a step still alive: set it again, for if that one dies.
+			if ( ! wp_next_scheduled( self::WATCH ) ) {
+				wp_schedule_single_event( time() + self::WATCH_DELAY, self::WATCH );
+			}
 			return 0;
 		}
 		$done  = 0;
 		$start = microtime( true );
+		// THE LAST STEP'S PROCESS DIED IN IT (a host's limit, a fatal), read again under the lock. It is
+		// tried once more; dead twice, it counts as a step past the engine's timeout with its retries spent
+		// (outlasted()): cut in two, down to the text it dies on. Each try may be billed.
+		$died = null;
+		wp_cache_delete( self::STATE_OPTION, 'options' );
+		$row = $this->rows()->row();
+		if ( '' !== $row['inside'] ) {
+			// Of that job only: another may head the queue by now.
+			$twice = $row['died'] === $row['inside'] && $row['inside'] === ( $this->rows()->jobs()[0] ?? '' );
+			$died  = $twice ? array( 'error' => \ZeroLingua\AI\AiClient::saidFor( 'timeout' ), 'cause' => 'timeout' ) : null;
+			$this->rows()->saveState( array( 'inside' => '', 'died' => $twice ? '' : $row['inside'] ) + ( $twice ? array( 'retries' => self::RETRIES ) : array() ) + $row );
+		}
 		try {
 			do {
 				if ( $this->draining ) {
@@ -774,7 +801,9 @@ final class AiQueue {
 					// Counted like a step's hashes, so drain() reads a run that only asked
 					// questions as a run that did something.
 					++$done;
-					if ( ! $this->detectStep( $name, $opinion, (array) $job['detect'] ) ) {
+					$asked = $this->detectStep( $name, $opinion, (array) $job['detect'], $died );
+					$died  = null;
+					if ( ! $asked ) {
 						return $done;
 					}
 					continue;
@@ -805,7 +834,8 @@ final class AiQueue {
 						'nplurals' => isset( $raw_texts['nplurals'] ) && is_numeric( $raw_texts['nplurals'] ) ? (int) $raw_texts['nplurals'] : 2,
 						'items'    => $norm_items,
 					);
-					$step          = $this->texts->step( $texts_job, $cut[0] ?? \ZeroLingua\Translate\TextsAi::BATCH );
+					$step          = null !== $died ? $died + array( 'texts' => $texts_job, 'asked' => 0, 'written' => 0, 'skipped' => 0 ) : $this->inside( $name, fn(): array => $this->texts->step( $texts_job, $cut[0] ?? \ZeroLingua\Translate\TextsAi::BATCH ) );
+					$died          = null;
 					$state         = $this->rows()->row();
 					$state['step'] = microtime( true ) - $t0;
 					$done         += max( 1, $step['asked'] );
@@ -890,7 +920,8 @@ final class AiQueue {
 				$cut    = array_values( array_map( 'intval', (array) ( $job['cut'] ?? array() ) ) );
 				$take   = array_splice( $job['hashes'], 0, $cut[0] ?? $this->translator->batchSize() );
 				$t0     = microtime( true );
-				$result = empty( $job['selector']['force'] ) ? $this->translator->translateHashes( $take, (string) $job['lang'], (string) ( $job['max'] ?? 'approved' ), $job['type'] ?? null, true ) : $this->translator->retranslateHashes( $take, (string) $job['lang'], (string) ( $job['max'] ?? 'approved' ), $job['type'] ?? null, true, true );
+				$result = $died ?? $this->inside( $name, fn(): array => empty( $job['selector']['force'] ) ? $this->translator->translateHashes( $take, (string) $job['lang'], (string) ( $job['max'] ?? 'approved' ), $job['type'] ?? null, true ) : $this->translator->retranslateHashes( $take, (string) $job['lang'], (string) ( $job['max'] ?? 'approved' ), $job['type'] ?? null, true, true ) );
+				$died   = null;
 				$state  = $this->rows()->row();
 				$done  += count( $take );
 				// Recorded on every step, refused ones included: a refusal is the
@@ -980,6 +1011,10 @@ final class AiQueue {
 				}
 			} while ( ( microtime( true ) - $start ) < $budget_seconds );
 		} finally {
+			// Before the lock goes: the alarm after it is another runner's.
+			if ( '' === $this->rows()->row()['inside'] ) {
+				wp_clear_scheduled_hook( self::WATCH );
+			}
 			Lock::release( 'zl_ai_queue_' );
 		}
 		if ( $this->rows()->pending() ) {
@@ -991,6 +1026,23 @@ final class AiQueue {
 			wp_clear_scheduled_hook( self::EVENT );
 		}
 		return $done;
+	}
+
+	/**
+	 * One step's call to the engine, with its job on the row and the second alarm set: what a process that
+	 * dies inside leaves for the next runner. Both go when it returns.
+	 *
+	 * @template T
+	 * @param \Closure():T $call
+	 * @return T
+	 */
+	private function inside( string $name, \Closure $call ): mixed {
+		wp_clear_scheduled_hook( self::WATCH );
+		wp_schedule_single_event( time() + self::WATCH_DELAY, self::WATCH );
+		$this->rows()->saveState( array( 'inside' => $name ) + $this->rows()->row() );
+		$answer = $call();
+		$this->rows()->saveState( array( 'inside' => '', 'died' => '' ) + $this->rows()->row() );
+		return $answer;
 	}
 
 	/**
@@ -1053,17 +1105,21 @@ final class AiQueue {
 	 * refuse().
 	 *
 	 * @param array<string,mixed> $detect the row's `detect` part
+	 * @param array{error:string,cause:string}|null $died the last try's process died in it: not asked now
 	 * @return bool true = settled, the run goes on; false = refused, the run ends here
 	 */
-	private function detectStep( string $name, AiOpinion $opinion, array $detect ): bool {
+	private function detectStep( string $name, AiOpinion $opinion, array $detect, ?array $died ): bool {
 		$fingerprint   = isset( $detect['fingerprint'] ) && is_scalar( $detect['fingerprint'] ) ? (string) $detect['fingerprint'] : '';
 		$t0            = microtime( true );
 		$to_str        = static fn( mixed $v ): string => is_scalar( $v ) ? (string) $v : '';
-		$answer        = $opinion->ask(
-			array_values( array_map( $to_str, (array) ( $detect['sample'] ?? array() ) ) ),
-			array_values( array_map( $to_str, (array) ( $detect['candidates'] ?? array() ) ) ),
-			$this->settings->bulkModel(),
-			true
+		$answer        = null !== $died ? $died + array( 'language' => '', 'confidence' => 0 ) : $this->inside(
+			$name,
+			fn(): array => $opinion->ask(
+				array_values( array_map( $to_str, (array) ( $detect['sample'] ?? array() ) ) ),
+				array_values( array_map( $to_str, (array) ( $detect['candidates'] ?? array() ) ) ),
+				$this->settings->bulkModel(),
+				true
+			)
 		);
 		$state         = $this->rows()->row();
 		$state['step'] = microtime( true ) - $t0;

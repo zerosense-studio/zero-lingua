@@ -52,7 +52,9 @@ final class WpmlCompat {
 	}
 
 	public function register(): void {
-		add_action( 'admin_init', array( self::class, 'refreshState' ) );
+		if ( ! wp_doing_ajax() ) {
+			add_action( 'admin_init', array( self::class, 'refreshState' ) );
+		}
 		add_action( 'admin_notices', array( $this, 'notice' ) );
 		add_filter( 'auto_update_plugin', array( self::class, 'holdUpdate' ), 10, 2 );
 	}

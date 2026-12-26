@@ -80,12 +80,16 @@ final class Head {
 		if ( Indexable::screenNoindex( SeoPlugin::active(), null !== $listing ? $listing['id'] : 0 ) ) {
 			return;
 		}
+		// …and neither does one of a kind kept in the original: its one address is the canonical's.
+		$term = ( is_category() || is_tag() || is_tax() ) ? get_queried_object() : null;
+		if ( null !== OriginalOnly::subject() ) {
+			return;
+		}
 		if ( is_singular() ) {
 			$this->postHreflang( get_queried_object_id() );
 			return;
 		}
-		if ( is_category() || is_tag() || is_tax() ) {
-			$term = get_queried_object();
+		if ( null !== $term ) {
 			if ( $term instanceof \WP_Term ) {
 				$this->termHreflang( $term );
 			}
@@ -115,59 +119,50 @@ final class Head {
 		if ( ! $permalink ) {
 			return;
 		}
-
-		// Only advertise live languages — an offline language's URLs 302, and an
-		// alternate that redirects is worse than none — and only those the post exists in.
-		foreach ( $this->alternateLanguages( $post_id, PostAbsent::POST ) as $lang ) {
-			$this->alternate( $lang, ListingPage::withTail( $this->localize( $permalink, $lang, $post_id ), $tail ) );
-		}
-
-		$x_default = $this->xDefaultFor( $post_id, PostAbsent::POST );
-		if ( $x_default ) {
-			printf(
-				'<link rel="alternate" hreflang="x-default" href="%s" />' . "\n",
-				esc_url( ListingPage::withTail( $this->localize( $permalink, $x_default, $post_id ), $tail ) )
-			);
-		}
+		$this->emitCluster(
+			$this->alternateLanguages( $post_id, PostAbsent::POST ),
+			$this->xDefaultFor( $post_id, PostAbsent::POST ),
+			fn( array $lang ): string => ListingPage::withTail( $this->urls->forPost( $post_id, $lang, $permalink ), $tail )
+		);
 	}
 
 	/** Alternates for a term archive: translated base + translated term path. */
 	private function termHreflang( \WP_Term $term ): void {
-		// Offline language → its archive URLs redirect, don't advertise; nor a language
-		// the term does not exist in.
-		foreach ( $this->alternateLanguages( (int) $term->term_id, PostAbsent::TERM ) as $lang ) {
-			$this->alternate( $lang, $this->urls->forTerm( $term, $lang ) );
-		}
-
-		$x_default = $this->xDefaultFor( (int) $term->term_id, PostAbsent::TERM );
-		if ( $x_default ) {
-			// forTerm() applies the same bare-vs-prefixed test to x-default that the
-			// loop above gets for every alternate — one decision, one place.
-			printf(
-				'<link rel="alternate" hreflang="x-default" href="%s" />' . "\n",
-				esc_url( $this->urls->forTerm( $term, $x_default ) )
-			);
-		}
+		$this->emitCluster(
+			$this->alternateLanguages( (int) $term->term_id, PostAbsent::TERM ),
+			$this->xDefaultFor( (int) $term->term_id, PostAbsent::TERM ),
+			fn( array $lang ): string => $this->urls->forTerm( $term, $lang )
+		);
 	}
 
-	/**
-	 * Alternates for a non-term archive via LocalizedUrl::forArchive(), the builder the
-	 * switcher and LinkLocalizer use, so the three never disagree. Built from
-	 * Router::sourceRequest(), not the archive link (already localized) nor `$wp->request`.
-	 */
+	/** Alternates for a non-term archive via LocalizedUrl::forArchive(), built from Router::sourceRequest(). */
 	private function archiveHreflang(): void {
 		$rel   = Router::sourceRequest();
 		$kinds = UrlBases::kindsOfQuery();
-		foreach ( $this->registry->live() as $lang ) { // an offline language's archive URLs redirect
-			$this->alternate( $lang, $this->urls->forArchive( $rel, $lang, $kinds ) );
-		}
+		$this->emitCluster(
+			$this->registry->live(),
+			$this->registry->xDefaultLang(),
+			fn( array $lang ): string => $this->urls->forArchive( $rel, $lang, $kinds )
+		);
+	}
 
-		$x_default = $this->registry->xDefaultLang();
+	/**
+	 * Print each live alternate once and reuse its URL for x-default instead of rebuilding it.
+	 *
+	 * @param array<int,array<string,mixed>> $langs
+	 * @param array<string,mixed>|null       $x_default
+	 * @param callable(array<string,mixed>):string $build
+	 */
+	private function emitCluster( array $langs, ?array $x_default, callable $build ): void {
+		$urls = array();
+		foreach ( $langs as $lang ) {
+			$url                             = $build( $lang );
+			$urls[ self::langCode( $lang ) ] = $url;
+			$this->alternate( $lang, $url );
+		}
 		if ( $x_default ) {
-			printf(
-				'<link rel="alternate" hreflang="x-default" href="%s" />' . "\n",
-				esc_url( $this->urls->forArchive( $rel, $x_default, $kinds ) )
-			);
+			$x_url = $urls[ self::langCode( $x_default ) ] ?? $build( $x_default );
+			printf( '<link rel="alternate" hreflang="x-default" href="%s" />' . "\n", esc_url( $x_url ) );
 		}
 	}
 
@@ -197,20 +192,14 @@ final class Head {
 	 * @param array<string,mixed> $lang
 	 */
 	private function alternate( array $lang, string $url ): void {
+		$esc = esc_url( $url );
 		foreach ( $this->registry->hreflangTags( $lang ) as $tag ) {
-			printf( '<link rel="alternate" hreflang="%s" href="%s" />' . "\n", esc_attr( $tag ), esc_url( $url ) );
+			printf( '<link rel="alternate" hreflang="%s" href="%s" />' . "\n", esc_attr( $tag ), $esc ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- $esc is escaped with esc_url() above.
 		}
 	}
 
-	/**
-	 * Build the URL of a post in a given language. forPost() owns the whole
-	 * decision — bare source permalink for a root-serving default, translated
-	 * slug + prefix (or a source-path re-base) for everything else — so hreflang
-	 * and x-default can never point through the bare→prefixed 301.
-	 *
-	 * @param array<string,mixed> $lang
-	 */
-	private function localize( string $url, array $lang, int $post_id ): string {
-		return $this->urls->forPost( $post_id, $lang, $url );
+	/** @param array<string,mixed> $lang */
+	private static function langCode( array $lang ): string {
+		return is_scalar( $lang['code'] ?? null ) ? (string) $lang['code'] : '';
 	}
 }

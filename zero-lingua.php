@@ -8,8 +8,8 @@
  *
  * @wordpress-plugin
  * Plugin Name:       Zerø Lingua
- * Description:       Translate your WordPress site right on the page, without duplicating posts. Works with Etch, Bricks, Gutenberg, Elementor, and WooCommerce.
- * Version:           1.0.0-beta.1
+ * Description:       Translate your WordPress site right on the page, without duplicating posts. Works with Bricks, Elementor, Gutenberg, Etch, and WooCommerce.
+ * Version:           1.0.0-beta.4
  * Requires at least: 6.5
  * Requires PHP:      8.2
  * Author:            Zerø Sense
@@ -26,7 +26,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'ZERO_LINGUA_VERSION', '1.0.0-beta.1' );
+define( 'ZERO_LINGUA_VERSION', '1.0.0-beta.4' );
 define( 'ZERO_LINGUA_FILE', __FILE__ );
 define( 'ZERO_LINGUA_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ZERO_LINGUA_URL', plugin_dir_url( __FILE__ ) );

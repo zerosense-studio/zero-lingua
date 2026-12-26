@@ -320,11 +320,12 @@ final class ImportUndo {
 		if ( array() !== $rebuild_kinds ) {
 			ImportRows::rebuildKinds( array_values( array_unique( array_map( 'strval', $rebuild_kinds ) ) ), $rebuild_post, $rebuild_term );
 		}
+		foreach ( array_keys( $rebuild['termmeta'] ) as $term_id ) { // first: a permalink may carry the term's slug
+			null !== $rebuild_term && $rebuild_term( $term_id );
+			$rebuild['postmeta'] += array_flip( ImportRows::postsCarrying( (int) $term_id ) );
+		}
 		foreach ( array_keys( $rebuild['postmeta'] ) as $post_id ) {
 			null !== $rebuild_post && $rebuild_post( $post_id );
-		}
-		foreach ( array_keys( $rebuild['termmeta'] ) as $term_id ) {
-			null !== $rebuild_term && $rebuild_term( $term_id );
 		}
 		self::dropRoutes( $languages_gone );
 		foreach ( $last as $entry ) {
@@ -560,7 +561,11 @@ final class ImportUndo {
 	 */
 	private static function undoSiteOptions( array $entry ): bool {
 		$before = $entry['before'];
-		$now    = 'memory' === $entry['step'] ? \ZeroLingua\Core\SiteOptions::langMeta() : ( 'options' === $entry['step'] ? \ZeroLingua\Core\SiteOptions::optionTexts() : null );
+		$now    = 'memory' === $entry['step'] ? \ZeroLingua\Core\SiteOptions::langMeta() : ( 'options' === $entry['step'] ? \ZeroLingua\Core\SiteOptions::optionTexts() : ( 'presence' === $entry['step'] ? \ZeroLingua\Core\SiteOptions::originalOnly() : null ) );
+		if ( 'presence' === $entry['step'] && is_array( $now ) && is_array( $entry['after'] ) ) { // a set: the save puts it in the site's order
+			sort( $now );
+			sort( $entry['after'] );
+		}
 		if ( null !== $now && ! self::untouched( $now, $entry['after'] ) ) {
 			return false;
 		}
@@ -572,6 +577,8 @@ final class ImportUndo {
 		} elseif ( 'options' === $entry['step'] ) {
 			$had = is_array( $before ) && is_array( $before['option_texts'] ?? null ) ? $before['option_texts'] : array();
 			\ZeroLingua\Core\SiteOptions::saveOptionTexts( $had );
+		} elseif ( 'presence' === $entry['step'] ) {
+			\ZeroLingua\Core\SiteOptions::restoreOriginalOnly( is_array( $before ) && is_array( $before['original_only'] ?? null ) ? $before['original_only'] : array() );
 		} else {
 			null === $before ? delete_option( $entry['ref'] ) : update_option( $entry['ref'], $before );
 			return true;

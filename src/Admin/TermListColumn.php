@@ -12,6 +12,7 @@ namespace ZeroLingua\Admin;
 
 use ZeroLingua\Frontend\TaxonomyTranslator;
 use ZeroLingua\Lang\Registry;
+use ZeroLingua\Seo\OriginalOnly;
 use ZeroLingua\Store\PostAbsent;
 use ZeroLingua\Store\TranslationMemory;
 use ZeroLingua\Translate\Status;
@@ -107,10 +108,13 @@ final class TermListColumn {
 	/**
 	 * `views_edit-{taxonomy}`: the screen's language dropdown.
 	 *
-	 * @param array<string,string> $views
-	 * @return array<string,string>
+	 * @param mixed $views array<string,string>
+	 * @return mixed
 	 */
-	public function addView( array $views ): array {
+	public function addView( $views ) {
+		if ( ! is_array( $views ) ) {
+			return $views; // another plugin's callback returned nothing
+		}
 		// The rows stay what WordPress was showing — the page, the search, the sort —
 		// because the choice changes what the column says, not which terms are listed.
 		$keep = array();
@@ -169,10 +173,13 @@ final class TermListColumn {
 	}
 
 	/**
-	 * @param array<string,string> $columns
-	 * @return array<string,string>
+	 * @param mixed $columns array<string,string>
+	 * @return mixed
 	 */
-	public function addColumn( array $columns ): array {
+	public function addColumn( $columns ) {
+		if ( ! is_array( $columns ) ) {
+			return $columns; // another plugin's callback returned nothing
+		}
 		// With one language chosen the header NAMES it: the column speaks of that one only,
 		// and a header still saying «Languages» would promise the others.
 		$head = esc_html__( 'Languages', 'zero-lingua' );
@@ -227,6 +234,7 @@ final class TermListColumn {
 			$items      = $this->screenTerms();
 			if ( array() !== $items ) {
 				$this->names = $this->taxonomies->primeNames( $items );
+				$this->status->primeTerms( $items );
 				$all         = array();
 				foreach ( $items as $item ) {
 					if ( $item instanceof \WP_Term ) {
@@ -262,14 +270,14 @@ final class TermListColumn {
 			// One completeness read per (term × language), reused for the colour AND
 			// the tooltip: a second call for the wording would double the query count
 			// on a paginated screen.
-			$c = $this->status->completenessOf( $hashes, $code );
+			$c = $this->status->completenessOf( $hashes, $code, 0, $term_id );
 			if ( 'none' !== Status::label( $c ) ) {
 				$items[] = array( 'lang' => $lang, 'c' => $c, 'url' => $url );
 			}
 		}
 
 		$tag = $this->writtenTag( $term_id );
-		return self::listCell( $items, $tag, __( 'Open this term in Zerø Lingua (new tab)', 'zero-lingua' ) );
+		return self::listCell( $items, $tag, __( 'Open this term in Zerø Lingua (new tab)', 'zero-lingua' ), OriginalOnly::covers( PostAbsent::TERM, $term_id ) );
 	}
 
 	/**
@@ -300,7 +308,7 @@ final class TermListColumn {
 			}
 		}
 		$term_id = (int) $term->term_id;
-		$c       = $this->status->completenessOf( $hashes, $code );
+		$c       = $this->status->completenessOf( $hashes, $code, 0, $term_id );
 		$text    = null;
 		if ( null !== $this->tm ) {
 			if ( ! array_key_exists( $term_id, $this->names ) ) {
@@ -372,9 +380,9 @@ final class TermListColumn {
 	 *
 	 * @param list<array{lang:array<string,mixed>,c:array{total:int,translated:int,approved?:int,unread?:int,shown?:int,loops?:int[]},url?:string,off?:bool,to?:string}> $items
 	 */
-	public static function listCell( array $items, string $tag = '', string $link_title = '' ): string {
+	public static function listCell( array $items, string $tag = '', string $link_title = '', bool $original = false ): string {
 		if ( array() === $items ) {
-			return '<span class="zl-admin"><span class="zl-langchip__empty">-</span>' . $tag . '</span>';
+			return '<span class="zl-admin"><span class="zl-langchip__empty">' . ( $original ? esc_html__( 'Original', 'zero-lingua' ) : '-' ) . '</span>' . $tag . '</span>';
 		}
 		$segs = '';
 		$rows = '';

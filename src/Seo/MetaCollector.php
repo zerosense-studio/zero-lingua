@@ -58,7 +58,9 @@ final class MetaCollector {
 		add_action( 'added_post_meta', array( $this, 'onMetaWrite' ), 10, 3 );
 		add_action( 'updated_post_meta', array( $this, 'onMetaWrite' ), 10, 3 );
 		add_action( 'deleted_post_meta', array( $this, 'onMetaDelete' ), 10, 3 );
-		add_action( 'admin_init', array( $this, 'collectGlobalTemplates' ) );
+		if ( ! wp_doing_ajax() ) {
+			add_action( 'admin_init', array( $this, 'collectGlobalTemplates' ) );
+		}
 		add_action( 'update_option_' . GlobalTemplates::OPTION, array( $this, 'collectGlobalTemplates' ) );
 	}
 
@@ -151,12 +153,24 @@ final class MetaCollector {
 		if ( 'trash' === $post->post_status || 'auto-draft' === $post->post_status ) {
 			return;
 		}
+		$units = array();
 		foreach ( $this->sources( $post_id ) as $value ) {
 			$unit = $this->extractor->unit( $value );
 			if ( $unit ) {
-				$this->tm->sources()->upsertSource( $unit['hash'], $unit['skeleton'], false, Producer::POST );
+				$units[ (string) $unit['hash'] ] = (string) $unit['skeleton'];
 			}
 		}
+		if ( array() === $units ) {
+			return;
+		}
+		$hashes = array_keys( $units );
+		$this->tm->sources()->primeSourceRows( $hashes );
+		foreach ( $units as $hash => $skeleton ) {
+			if ( ! $this->tm->sources()->sourceRowHolds( $hash, $skeleton, false, Producer::POST ) ) {
+				$this->tm->sources()->upsertSource( $hash, $skeleton, false, Producer::POST );
+			}
+		}
+		$this->tm->sources()->unprimeSourceRows( $hashes );
 	}
 
 	/**

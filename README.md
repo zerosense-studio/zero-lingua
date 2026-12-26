@@ -16,7 +16,7 @@ Multilingual layer for WordPress. Keep one canonical post per page and serve tra
 
 - **Single source of truth:** One WordPress post per page, with translations stored by content hash in local `zl_*` tables.
 - **Server-side rendered HTML:** Translated slugs, reciprocal `hreflang` with `x-default`, localized canonicals, translated JSON-LD graphs, and multilingual XML sitemaps.
-- **Structural builder support:** First-class support for Bricks 2.4+, Elementor 4.2+, Gutenberg (WordPress 6.8+), and EtchWP, plus a server-HTML fallback for other themes and builders.
+- **Structural builder support:** First-class support for Bricks 2.4+, Elementor 3.20+, Gutenberg (WordPress 6.8+), and EtchWP, plus a server-HTML fallback for other themes and builders.
 - **Custom fields, WooCommerce, and SEO:** Meta Box, ACF, JetEngine, Pods, WooCommerce (single catalog, order language, localized order emails, endpoints), WS Form, SureCookie, Slim SEO, Yoast SEO, Rank Math, and SEOPress.
 - **Built-in page cache purge:** Automatic per-URL purge for 11 page caches including LiteSpeed Cache, FlyingPress, WP Rocket, Nginx Helper, and W3 Total Cache.
 - **Client review links:** Share time-limited review links for specific languages without creating `wp-admin` accounts.

@@ -45,6 +45,8 @@ final class SeoPlugin {
 	 * @param ?\Closure $termNoindex     Whether it marks one term noindex, from term meta.
 	 * @param ?\Closure $sitemapExcludes Whether its own sitemap leaves out a whole type or taxonomy.
 	 * @param string[] $sitemapOptions   The site options it reads, for the cache bust.
+	 * @param ?string  $variablesFilter  Filter over the values of its variables, before they go into a template (Seo\TitleVariables).
+	 * @param array<string,string> $flatTemplates The options that hold its own templates and labels => which of their keys (Seo\FlatTemplates).
 	 */
 	private function __construct(
 		public readonly string $name,
@@ -68,6 +70,8 @@ final class SeoPlugin {
 		private readonly ?\Closure $termNoindex = null,
 		private readonly ?\Closure $sitemapExcludes = null,
 		public readonly array $sitemapOptions = array(),
+		public readonly ?string $variablesFilter = null,
+		public readonly array $flatTemplates = array(),
 	) {}
 
 	public function detect(): bool {
@@ -135,6 +139,8 @@ final class SeoPlugin {
 		self::$registry = array(
 			new self(
 				name: 'Yoast SEO',
+				variablesFilter: 'wpseo_replacements',
+				flatTemplates: array( 'wpseo_titles' => '/^(social-)?(title|metadesc|description)-|^open_graph_frontpage_(title|desc)$|^breadcrumbs-(home|prefix|archiveprefix|searchprefix|404crumb)$|^bctitle-ptarchive-|^rss(before|after)$/' ),
 				detect: static fn(): bool => defined( 'WPSEO_VERSION' ),
 				outputFilters: array( 'wpseo_title', 'wpseo_metadesc', 'wpseo_opengraph_title', 'wpseo_opengraph_desc', 'wpseo_twitter_title', 'wpseo_twitter_description' ),
 				canonicalFilters: array( 'wpseo_canonical', 'wpseo_opengraph_url' ),
@@ -208,6 +214,11 @@ final class SeoPlugin {
 			),
 			new self(
 				name: 'Rank Math',
+				variablesFilter: 'rank_math/replacements',
+				flatTemplates: array(
+					'rank-math-options-titles'  => '/_(title|description)$/',
+					'rank-math-options-general' => '/^breadcrumbs_(home_label|prefix|archive_format|search_format|404_label)$|^rss_(before|after)_content$/',
+				),
 				detect: static fn(): bool => defined( 'RANK_MATH_VERSION' ) || class_exists( 'RankMath\\Helper' ),
 				outputFilters: array( 'rank_math/frontend/title', 'rank_math/frontend/description' ),
 				// ONE filter, no social twin: Rank Math DERIVES `og:url` from the canonical
@@ -339,6 +350,7 @@ final class SeoPlugin {
 			),
 			new self(
 				name: 'SEOPress',
+				variablesFilter: 'seopress_titles_template_variables',
 				detect: static fn(): bool => defined( 'SEOPRESS_VERSION' ),
 				// SEOPress applies each of these AFTER expanding its %%variables%%, on
 				// both its legacy wp_head path and its newer meta services, so one hook
@@ -459,13 +471,17 @@ final class SeoPlugin {
 	 * an SEO plugin's key: its top-level key is some descriptor's `metaKeys`.
 	 */
 	public static function ownsMetaPath( string $path ): bool {
-		$key = explode( '.', $path, 2 )[0];
-		foreach ( self::all() as $plugin ) {
-			if ( in_array( $key, $plugin->metaKeys, true ) ) {
-				return true;
+		static $keys = null;
+		if ( null === $keys ) {
+			$keys = array();
+			foreach ( self::all() as $plugin ) {
+				foreach ( $plugin->metaKeys as $meta_key ) {
+					$keys[ $meta_key ] = true;
+				}
 			}
 		}
-		return false;
+		$dot = strpos( $path, '.' );
+		return isset( $keys[ false === $dot ? $path : substr( $path, 0, $dot ) ] );
 	}
 
 	/**

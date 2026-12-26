@@ -28,7 +28,7 @@ final class MultiCurrency {
 		'wc_aelia_cs_selected_currency',
 	);
 
-	private static mixed $raw_memo = false;
+	private static ?int $loaded_blog = null;
 
 	/** @var array<string,string> lang code => 3-letter ISO 4217 currency */
 	private static array $map = array();
@@ -274,24 +274,23 @@ final class MultiCurrency {
 	 * @return array<string,string>
 	 */
 	public static function currencyMap(): array {
-		$all = function_exists( 'wp_load_alloptions' ) ? wp_load_alloptions() : array();
-		if ( ! is_array( $all ) || ! array_key_exists( self::OPTION, $all ) ) {
-			return array();
-		}
-		$raw = function_exists( 'get_option' ) ? get_option( self::OPTION, array() ) : $all[ self::OPTION ];
-		if ( $raw === self::$raw_memo ) {
+		$blog = function_exists( 'get_current_blog_id' ) ? (int) get_current_blog_id() : 0;
+		if ( self::$loaded_blog === $blog ) {
 			return self::$map;
 		}
-		self::$raw_memo = $raw;
-		self::$map      = array();
-		foreach ( is_array( $raw ) ? $raw : array() as $lang => $currency ) {
-			$code = is_string( $lang ) ? Registry::sanitizeCode( $lang ) : '';
-			$cur  = is_scalar( $currency ) ? self::sanitizeCurrency( (string) $currency ) : '';
-			if ( '' !== $code && '' !== $cur ) {
-				self::$map[ $code ] = $cur;
+		if ( function_exists( 'add_action' ) ) {
+			foreach ( array( 'update_option_' . self::OPTION, 'add_option_' . self::OPTION, 'delete_option_' . self::OPTION, 'switch_blog' ) as $hook ) {
+				add_action( $hook, array( self::class, 'forget' ), 10, 0 );
 			}
 		}
-		return self::$map;
+		self::$loaded_blog = $blog;
+		self::$map         = array();
+		$all               = function_exists( 'wp_load_alloptions' ) ? wp_load_alloptions() : array();
+		if ( ! is_array( $all ) || ! array_key_exists( self::OPTION, $all ) ) {
+			return self::$map;
+		}
+		$raw = function_exists( 'get_option' ) ? get_option( self::OPTION, array() ) : $all[ self::OPTION ];
+		return self::$map = self::sanitizeMap( $raw );
 	}
 
 	/**
@@ -300,14 +299,7 @@ final class MultiCurrency {
 	 * @param array<mixed> $currencies
 	 */
 	public static function save( array $currencies ): void {
-		$clean = array();
-		foreach ( $currencies as $lang => $currency ) {
-			$code = is_string( $lang ) ? Registry::sanitizeCode( $lang ) : '';
-			$cur  = is_scalar( $currency ) ? self::sanitizeCurrency( (string) $currency ) : '';
-			if ( '' !== $code && '' !== $cur ) {
-				$clean[ $code ] = $cur;
-			}
-		}
+		$clean = self::sanitizeMap( $currencies );
 		self::forget();
 		if ( array() === $clean ) {
 			delete_option( self::OPTION );
@@ -316,9 +308,22 @@ final class MultiCurrency {
 		update_option( self::OPTION, $clean, true );
 	}
 
+	/** @return array<string,string> */
+	private static function sanitizeMap( mixed $raw ): array {
+		$clean = array();
+		foreach ( is_array( $raw ) ? $raw : array() as $lang => $currency ) {
+			$code = is_string( $lang ) ? Registry::sanitizeCode( $lang ) : '';
+			$cur  = is_scalar( $currency ) ? self::sanitizeCurrency( (string) $currency ) : '';
+			if ( '' !== $code && '' !== $cur ) {
+				$clean[ $code ] = $cur;
+			}
+		}
+		return $clean;
+	}
+
 	public static function forget(): void {
-		self::$raw_memo = false;
-		self::$map      = array();
+		self::$loaded_blog = null;
+		self::$map         = array();
 	}
 
 	public static function sanitizeCurrency( string $code ): string {
@@ -329,6 +334,9 @@ final class MultiCurrency {
 	private static function isStoreApiRequest(): bool {
 		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- read-only substring check.
 		$uri = (string) ( $_SERVER['REQUEST_URI'] ?? '' );
+		if ( '' === $uri || ( ! str_contains( $uri, 'wc/store' ) && ! stripos( $uri, 'wc%2fstore' ) ) ) {
+			return false;
+		}
 		return str_contains( rawurldecode( $uri ), '/wc/store/' );
 	}
 
@@ -338,7 +346,11 @@ final class MultiCurrency {
 			return true;
 		}
 		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- parsed only.
-		$uri  = (string) ( $_SERVER['REQUEST_URI'] ?? '' );
+		$uri    = (string) ( $_SERVER['REQUEST_URI'] ?? '' );
+		$prefix = function_exists( 'rest_get_url_prefix' ) ? trim( (string) rest_get_url_prefix(), '/' ) : 'wp-json';
+		if ( '' === $uri || ( '' !== $prefix && ! str_contains( $uri, $prefix ) ) ) {
+			return false;
+		}
 		$path = HomeUrl::relativeTo( (string) wp_parse_url( $uri, PHP_URL_PATH ), HomeUrl::path() );
 		if ( '' === $path ) {
 			return false;

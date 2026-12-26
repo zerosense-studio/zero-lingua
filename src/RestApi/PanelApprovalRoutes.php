@@ -69,6 +69,7 @@ final class PanelApprovalRoutes {
 		}
 		$held    = array_values( array_intersect( $allowed, $held ) );
 		$allowed = array_values( array_diff( $allowed, $held ) );
+		$unfit   = $this->tm->writer()->unservable( $allowed, $lang ); // the page would show the original: approve() leaves them drafts
 
 		$approved = $this->tm->writer()->approve( $allowed, $lang );
 		$this->routes->onSave( $post_id, $post );
@@ -88,7 +89,7 @@ final class PanelApprovalRoutes {
 		// the agents already reading them (`approve_item`).
 		$refused = array();
 		$unit    = array( 'id' => $post_id, 'kind' => 'post' );
-		foreach ( array( 'approve_tier' => $denied, 'held_source_words' => $held ) as $reason => $hashes ) {
+		foreach ( array( 'approve_tier' => $denied, 'held_source_words' => $held, 'marks_differ' => $unfit ) as $reason => $hashes ) {
 			if ( array() === $hashes ) {
 				continue;
 			}
@@ -303,7 +304,7 @@ final class PanelApprovalRoutes {
 	public function approveString( $request ) {
 		$hash = self::str( $request->get_param( 'hash' ) );
 		$lang = sanitize_key( self::str( $request->get_param( 'lang' ) ) );
-		$slot = sanitize_text_field( self::str( $request->get_param( 'slot' ) ) );
+		$slot = RequestText::slot( $request->get_param( 'slot' ) );
 		if ( '' !== trim( $slot ) && '' === Gates::slotContext( $slot ) ) {
 			return new \WP_Error( 'zl_invalid_slot', __( 'Unknown translation.', 'zero-lingua' ), array( 'status' => 400 ) );
 		}
@@ -320,6 +321,9 @@ final class PanelApprovalRoutes {
 		$count = $want
 			? $this->tm->writer()->approve( array( $hash ), $lang, '' === $slot ? null : $slot, $bound )
 			: $this->tm->writer()->unapprove( array( $hash ), $lang, '' === $slot ? null : $slot, $bound );
+		if ( $want && 0 === $count && array() !== $this->tm->writer()->unservable( array( $hash ), $lang, '' === $slot ? null : $slot ) ) {
+			return new \WP_Error( 'zl_marks_differ', \ZeroLingua\Selector\Refusal::message( 'marks_differ' ), array( 'status' => 409 ) );
+		}
 		// Bound and nothing moved: the row moved between the read and the write. Asked
 		// once more, so a rewrite that landed in that instant is said, not swallowed.
 		if ( null !== $bound && 0 === $count && is_string( $seen ) ) {
@@ -349,7 +353,7 @@ final class PanelApprovalRoutes {
 	public function lockTranslation( $request ): \WP_REST_Response {
 		$hash = (string) preg_replace( '/[^a-f0-9]/', '', self::str( $request->get_param( 'hash' ) ) );
 		$lang = sanitize_key( self::str( $request->get_param( 'lang' ) ) );
-		$slot = self::str( $request->get_param( 'slot' ) );
+		$slot = RequestText::slot( $request->get_param( 'slot' ) );
 		if ( 32 !== strlen( $hash ) || '' === $lang || ( '' !== trim( $slot ) && '' === Gates::slotContext( $slot ) ) ) {
 			return rest_ensure_response( array( 'error' => __( 'Unknown translation.', 'zero-lingua' ) ) );
 		}
@@ -495,7 +499,7 @@ final class PanelApprovalRoutes {
 	 * @return bool|\WP_Error
 	 */
 	public function canApproveStringReq( $request ) {
-		if ( ! Authz::translator() || ! $this->authz->canApproveHash( RequestText::param( $request, 'hash' ) ) || ! Authz::canEditSlot( RequestText::param( $request, 'slot' ) ) ) {
+		if ( ! Authz::translator() || ! $this->authz->canApproveHash( RequestText::param( $request, 'hash' ) ) || ! Authz::canEditSlot( RequestText::slot( $request->get_param( 'slot' ) ) ) ) {
 			return false;
 		}
 		return RateLimit::check( 'write' );

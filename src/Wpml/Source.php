@@ -108,7 +108,7 @@ final class Source {
 
 	/**
 	 * Active languages with their locale, the hreflang WPML printed (`tag`) and whether WPML hid it from visitors
-	 * (its «hidden languages»), default first.
+	 * (its «hidden languages»), default first and the rest in the order its switcher showed them.
 	 *
 	 * @return list<array{code:string,locale:string,english_name:string,tag:string,default:bool,hidden:bool,unknown:bool}>
 	 */
@@ -131,7 +131,8 @@ final class Source {
 				'unknown'      => $unknown && (string) $row['code'] !== $default,
 			);
 		}
-		usort( $out, static fn( array $a, array $b ): int => (int) $b['default'] <=> (int) $a['default'] );
+		$order = array_flip( array_filter( (array) ( $this->settings()['languages_order'] ?? array() ), 'is_string' ) );
+		usort( $out, static fn( array $a, array $b ): int => array( ! $a['default'], $order[ $a['code'] ] ?? 99 ) <=> array( ! $b['default'], $order[ $b['code'] ] ?? 99 ) );
 		return $out;
 	}
 
@@ -330,7 +331,8 @@ final class Source {
 
 	/**
 	 * String Translation, per context: how many strings, and per language how many translations a PERSON wrote
-	 * versus how many are a `.mo` file's text copied in (`mo_string` equal to the value).
+	 * versus how many are a `.mo` file's text copied in (`mo_string` equal to the value; never an option's text or
+	 * a date format, which no `.mo` translates).
 	 *
 	 * @return list<array{context:string,source_language:string,strings:int,package:bool,manual:array<string,int>,mo:array<string,int>}>
 	 */
@@ -344,8 +346,8 @@ final class Source {
 		);
 		$split = (array) $wpdb->get_results(
 			"SELECT s.context, t.language,
-			        SUM(t.mo_string IS NULL OR t.mo_string = '' OR t.mo_string <> t.value) AS manual,
-			        SUM(t.mo_string IS NOT NULL AND t.mo_string <> '' AND t.mo_string = t.value) AS mo
+			        SUM(t.mo_string IS NULL OR t.mo_string = '' OR t.mo_string <> t.value OR LEFT( s.context, 12 ) = 'admin_texts_' OR s.context = 'Formats') AS manual,
+			        SUM(t.mo_string <> '' AND t.mo_string = t.value AND LEFT( s.context, 12 ) <> 'admin_texts_' AND s.context <> 'Formats') AS mo
 			 FROM {$wpdb->prefix}icl_strings s
 			 JOIN {$wpdb->prefix}icl_string_translations t ON t.string_id = s.id
 			 WHERE t.status = 10 AND t.value IS NOT NULL AND t.value <> ''
@@ -421,12 +423,15 @@ final class Source {
 	public const STRING_REGISTERED = 'registered';
 	public const STRING_RUNTIME    = 'runtime';
 
+	/** Where WPML keeps the date and time formats when they are translated as option texts: they are the `Formats` group's. */
+	private const FORMATS = array( 'admin_texts_date_format', 'admin_texts_time_format' );
+
 	/** Package kinds whose texts are a post's content, paired with the copies already. */
 	private const CONTENT_PACKAGES = array( 'gutenberg', 'bricks', 'bricks-components', 'elementor', 'block' );
 
 	/**
 	 * Every manual translation in String Translation, one row per (string, language): what a
-	 * person wrote, not a `.mo` file's text copied in.
+	 * person wrote, not a `.mo` file's text copied in (stringContexts()).
 	 *
 	 * @return list<array{context:string,name:string,source:string,source_language:string,gettext_context:string,package_kind:string,lang:string,text:string}>
 	 */
@@ -442,7 +447,7 @@ final class Source {
 					 JOIN {$wpdb->prefix}icl_string_translations t ON t.string_id = s.id
 					 LEFT JOIN {$wpdb->prefix}icl_string_packages p ON p.ID = s.string_package_id
 					 WHERE t.status = 10 AND t.value IS NOT NULL AND t.value <> ''
-					   AND (t.mo_string IS NULL OR t.mo_string = '' OR t.mo_string <> t.value)
+					   AND (t.mo_string IS NULL OR t.mo_string = '' OR t.mo_string <> t.value OR LEFT( s.context, 12 ) = 'admin_texts_' OR s.context = 'Formats')
 					   AND ( s.id > %d OR ( s.id = %d AND t.language > %s ) )
 					 ORDER BY s.id, t.language LIMIT 5000",
 					...array( $at[0], $at[0], $at[1] )
@@ -453,7 +458,7 @@ final class Source {
 			foreach ( $rows as $r ) {
 				$at    = array( (int) ( $r['id'] ?? 0 ), (string) ( $r['lang'] ?? '' ) );
 				$out[] = array(
-					'context'         => (string) ( $r['context'] ?? '' ),
+					'context'         => in_array( $r['context'] ?? '', self::FORMATS, true ) ? \ZeroLingua\Translate\TextCorrections::FORMATS : (string) ( $r['context'] ?? '' ),
 					'name'            => (string) ( $r['name'] ?? '' ),
 					'source'          => (string) ( $r['source'] ?? '' ),
 					'source_language' => (string) ( $r['source_language'] ?? '' ),
@@ -478,6 +483,7 @@ final class Source {
 		$package = $row['package_kind'];
 		return match ( true ) {
 			in_array( $package, self::CONTENT_PACKAGES, true ) || 1 === preg_match( '/^(?:gutenberg|bricks|elementor)-\d+$/', $context ) => self::STRING_CONTENT,
+			'menu-name' === $name && str_starts_with( $context, 'classic-menu-' ) => self::STRING_CONTENT, // «Menu - French»: a menu's name in wp-admin, no text
 			1 === preg_match( '/^URL (?:slug: .+|.+ tax slug|attribute slug)$/', $name ) || str_contains( $context, 'Endpoints' ) => self::STRING_URL,
 			isset( $row['source'] ) && '' === $package && $name === $row['source'] => self::STRING_RUNTIME,
 			'' !== $package || str_starts_with( $context, 'admin_texts_' ) || 1 === preg_match( '/^(?:Meta Box$|metabox$|meta-box-(?:field-group|post-type|taxonomy|settings-page|relationship)-)/', $context ) => self::STRING_OPTION,

@@ -22,7 +22,7 @@ final class PrintedSet {
 
 	/**
 	 * Keep what this request printed in $lang: hash => where it comes from ('' the post's, 'form', 't:<template
-	 * id>', 'nav', 'site'), and the post's own rows then, to correct the list after an edit.
+	 * id>', 'slot', 'nav', 'site'), and the post's own rows then, to correct the list after an edit.
 	 *
 	 * @param array<string,string> $printed
 	 * @param string[]             $own
@@ -278,7 +278,7 @@ final class PrintedSet {
 			return strtolower( wp_strip_all_tags( get_the_title( (int) substr( $from, 2 ) ) ) );
 		}
 		return match ( $from ) {
-			'site'  => __( 'site-wide', 'zero-lingua' ),
+			'site', 'slot' => __( 'site-wide', 'zero-lingua' ),
 			'nav'   => __( 'menu', 'zero-lingua' ),
 			'form'  => __( 'form', 'zero-lingua' ),
 			default => '',

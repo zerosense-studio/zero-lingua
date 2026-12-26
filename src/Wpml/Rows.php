@@ -87,7 +87,7 @@ final class Rows {
 		);
 		if ( '' !== $name && ! str_ends_with( $name, '__trashed' ) ) {
 			$meta[]            = array( self::DESIRED_SLUG, $name );
-			$post['post_name'] = ( function_exists( '_truncate_post_slug' ) ? _truncate_post_slug( $name, 191 ) : rtrim( substr( $name, 0, 191 ), '-' ) ) . '__trashed';
+			$post['post_name'] = rtrim( strlen( $name ) > 191 ? utf8_uri_encode( urldecode( $name ), 191, true ) : $name, '-' ) . '__trashed';
 		}
 		$comments = array() !== $snapshot['comments'];
 		if ( $comments ) {

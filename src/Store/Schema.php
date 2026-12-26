@@ -19,7 +19,7 @@ final class Schema {
 	 * nothing (L26722): a change that needs every post walked again (rows, fields, membership)
 	 * bumps Core\Recollector::SHAPE_VERSION too, whose pass does it by batches.
 	 */
-	public const DB_VERSION = 21;
+	public const DB_VERSION = 22;
 
 	/**
 	 * The type `zl_strings.producers` must carry since DB_VERSION 11: the post-condition that the widening landed
@@ -289,7 +289,8 @@ final class Schema {
 				updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 				locked TINYINT(1) NOT NULL DEFAULT 0,
 				mark_order TEXT DEFAULT NULL,
-				PRIMARY KEY  (hash, lang, context)
+				PRIMARY KEY  (hash, lang, context),
+				KEY lang_review (lang, review, context)
 			) {$charset};";
 
 		// `full_path` is indexed as a PREFIX (lang 10 + full_path 180, all utf8mb4 =
@@ -336,7 +337,8 @@ final class Schema {
 				full_path VARCHAR(255) NOT NULL,
 				post_id BIGINT(20) UNSIGNED NOT NULL,
 				retired_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-				KEY lang_path (lang, full_path(180))
+				KEY lang_path (lang, full_path(180)),
+				KEY post_id (post_id)
 			) {$charset};";
 
 		// DB_VERSION 12 — THE TERMS' CLAIM (see termClaims() above for why it is a
@@ -447,7 +449,8 @@ final class Schema {
 				full_path VARCHAR(255) NOT NULL,
 				term_id BIGINT(20) UNSIGNED NOT NULL,
 				retired_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-				KEY lang_path (lang, full_path(180))
+				KEY lang_path (lang, full_path(180)),
+				KEY term_id (term_id)
 			) {$charset};";
 
 		// DB_VERSION 18, a translation's history (history()): the row it changed, what the change
@@ -479,5 +482,28 @@ final class Schema {
 			) {$charset};";
 
 		return $ddl;
+	}
+
+	/** First DB_VERSION 22 secondary index absent from `information_schema.STATISTICS`, or null when all exist. */
+	public static function missingIndex(): ?string {
+		global $wpdb;
+		foreach ( array(
+			array( self::translations(), 'lang_review' ),
+			array( self::routesOld(), 'post_id' ),
+			array( self::termRoutesOld(), 'term_id' ),
+		) as [ $table, $index ] ) {
+			$found = $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared
+				$wpdb->prepare(
+					'SELECT INDEX_NAME FROM information_schema.STATISTICS
+					 WHERE table_schema = DATABASE() AND table_name = %s AND index_name = %s LIMIT 1',
+					$table,
+					$index
+				)
+			);
+			if ( null === $found ) {
+				return $table . '.' . $index;
+			}
+		}
+		return null;
 	}
 }

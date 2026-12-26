@@ -4,7 +4,7 @@
 
 namespace Composer\Autoload;
 
-class ComposerStaticInit50d0bc578d6b6839c96cb11903c09891
+class ComposerStaticInita308cec79a1ec441b7de26fedeb89a03
 {
     public static $prefixLengthsPsr4 = array (
         'Z' =>
@@ -124,6 +124,7 @@ class ComposerStaticInit50d0bc578d6b6839c96cb11903c09891
         'ZeroLingua\\Core\\Recollector' => __DIR__ . '/../..' . '/src/Core/Recollector.php',
         'ZeroLingua\\Core\\RequestKind' => __DIR__ . '/../..' . '/src/Core/RequestKind.php',
         'ZeroLingua\\Core\\RequestText' => __DIR__ . '/../..' . '/src/Core/RequestText.php',
+        'ZeroLingua\\Core\\Retry' => __DIR__ . '/../..' . '/src/Core/Retry.php',
         'ZeroLingua\\Core\\SiteOptions' => __DIR__ . '/../..' . '/src/Core/SiteOptions.php',
         'ZeroLingua\\Core\\Upgrader' => __DIR__ . '/../..' . '/src/Core/Upgrader.php',
         'ZeroLingua\\Core\\WpmlCompat' => __DIR__ . '/../..' . '/src/Core/WpmlCompat.php',
@@ -165,6 +166,7 @@ class ComposerStaticInit50d0bc578d6b6839c96cb11903c09891
         'ZeroLingua\\Frontend\\CookieBanner' => __DIR__ . '/../..' . '/src/Frontend/CookieBanner.php',
         'ZeroLingua\\Frontend\\DynamicFieldTree' => __DIR__ . '/../..' . '/src/Frontend/DynamicFieldTree.php',
         'ZeroLingua\\Frontend\\DynamicFields' => __DIR__ . '/../..' . '/src/Frontend/DynamicFields.php',
+        'ZeroLingua\\Frontend\\EventOn' => __DIR__ . '/../..' . '/src/Frontend/EventOn.php',
         'ZeroLingua\\Frontend\\FieldSources' => __DIR__ . '/../..' . '/src/Frontend/FieldSources.php',
         'ZeroLingua\\Frontend\\ForeignDefault' => __DIR__ . '/../..' . '/src/Frontend/ForeignDefault.php',
         'ZeroLingua\\Frontend\\LinkLocalizer' => __DIR__ . '/../..' . '/src/Frontend/LinkLocalizer.php',
@@ -179,6 +181,7 @@ class ComposerStaticInit50d0bc578d6b6839c96cb11903c09891
         'ZeroLingua\\Frontend\\PriceFormat' => __DIR__ . '/../..' . '/src/Frontend/PriceFormat.php',
         'ZeroLingua\\Frontend\\PrintedPage' => __DIR__ . '/../..' . '/src/Frontend/PrintedPage.php',
         'ZeroLingua\\Frontend\\ServedLinks' => __DIR__ . '/../..' . '/src/Frontend/ServedLinks.php',
+        'ZeroLingua\\Frontend\\SiteFormats' => __DIR__ . '/../..' . '/src/Frontend/SiteFormats.php',
         'ZeroLingua\\Frontend\\SiteStrings' => __DIR__ . '/../..' . '/src/Frontend/SiteStrings.php',
         'ZeroLingua\\Frontend\\Switcher' => __DIR__ . '/../..' . '/src/Frontend/Switcher.php',
         'ZeroLingua\\Frontend\\SwitcherBlock' => __DIR__ . '/../..' . '/src/Frontend/SwitcherBlock.php',
@@ -217,6 +220,10 @@ class ComposerStaticInit50d0bc578d6b6839c96cb11903c09891
         'ZeroLingua\\License\\LicenseRoutes' => __DIR__ . '/../..' . '/src/License/LicenseRoutes.php',
         'ZeroLingua\\License\\UpdateChecker' => __DIR__ . '/../..' . '/src/License/UpdateChecker.php',
         'ZeroLingua\\License\\WorkerLicense' => __DIR__ . '/../..' . '/src/License/WorkerLicense.php',
+        'ZeroLingua\\Live\\Answers' => __DIR__ . '/../..' . '/src/Live/Answers.php',
+        'ZeroLingua\\Live\\LiveRoutes' => __DIR__ . '/../..' . '/src/Live/LiveRoutes.php',
+        'ZeroLingua\\Live\\LiveTexts' => __DIR__ . '/../..' . '/src/Live/LiveTexts.php',
+        'ZeroLingua\\Live\\PageTexts' => __DIR__ . '/../..' . '/src/Live/PageTexts.php',
         'ZeroLingua\\McpRemote\\OAuth' => __DIR__ . '/../..' . '/src/McpRemote/OAuth.php',
         'ZeroLingua\\McpRemote\\OAuthStore' => __DIR__ . '/../..' . '/src/McpRemote/OAuthStore.php',
         'ZeroLingua\\McpRemote\\Server' => __DIR__ . '/../..' . '/src/McpRemote/Server.php',
@@ -262,6 +269,7 @@ class ComposerStaticInit50d0bc578d6b6839c96cb11903c09891
         'ZeroLingua\\Routing\\InternalLinks' => __DIR__ . '/../..' . '/src/Routing/InternalLinks.php',
         'ZeroLingua\\Routing\\ListingPage' => __DIR__ . '/../..' . '/src/Routing/ListingPage.php',
         'ZeroLingua\\Routing\\LocalizedUrl' => __DIR__ . '/../..' . '/src/Routing/LocalizedUrl.php',
+        'ZeroLingua\\Routing\\Oembed' => __DIR__ . '/../..' . '/src/Routing/Oembed.php',
         'ZeroLingua\\Routing\\PageCallLanguage' => __DIR__ . '/../..' . '/src/Routing/PageCallLanguage.php',
         'ZeroLingua\\Routing\\PostBehindUrl' => __DIR__ . '/../..' . '/src/Routing/PostBehindUrl.php',
         'ZeroLingua\\Routing\\RouteResolution' => __DIR__ . '/../..' . '/src/Routing/RouteResolution.php',
@@ -278,6 +286,7 @@ class ComposerStaticInit50d0bc578d6b6839c96cb11903c09891
         'ZeroLingua\\Seam\\NotText' => __DIR__ . '/../..' . '/src/Seam/NotText.php',
         'ZeroLingua\\Seam\\Observed' => __DIR__ . '/../..' . '/src/Seam/Observed.php',
         'ZeroLingua\\Seam\\PassMemo' => __DIR__ . '/../..' . '/src/Seam/PassMemo.php',
+        'ZeroLingua\\Seam\\PostRegions' => __DIR__ . '/../..' . '/src/Seam/PostRegions.php',
         'ZeroLingua\\Seam\\SeamCollector' => __DIR__ . '/../..' . '/src/Seam/SeamCollector.php',
         'ZeroLingua\\Seam\\SeeOriginal' => __DIR__ . '/../..' . '/src/Seam/SeeOriginal.php',
         'ZeroLingua\\Seam\\Segmenter' => __DIR__ . '/../..' . '/src/Seam/Segmenter.php',
@@ -304,6 +313,7 @@ class ComposerStaticInit50d0bc578d6b6839c96cb11903c09891
         'ZeroLingua\\Selector\\Units' => __DIR__ . '/../..' . '/src/Selector/Units.php',
         'ZeroLingua\\Seo\\BricksPageSettings' => __DIR__ . '/../..' . '/src/Seo/BricksPageSettings.php',
         'ZeroLingua\\Seo\\CanonicalLocalizer' => __DIR__ . '/../..' . '/src/Seo/CanonicalLocalizer.php',
+        'ZeroLingua\\Seo\\FlatTemplates' => __DIR__ . '/../..' . '/src/Seo/FlatTemplates.php',
         'ZeroLingua\\Seo\\GlobalTemplates' => __DIR__ . '/../..' . '/src/Seo/GlobalTemplates.php',
         'ZeroLingua\\Seo\\Head' => __DIR__ . '/../..' . '/src/Seo/Head.php',
         'ZeroLingua\\Seo\\Indexable' => __DIR__ . '/../..' . '/src/Seo/Indexable.php',
@@ -311,6 +321,7 @@ class ComposerStaticInit50d0bc578d6b6839c96cb11903c09891
         'ZeroLingua\\Seo\\MetaApplier' => __DIR__ . '/../..' . '/src/Seo/MetaApplier.php',
         'ZeroLingua\\Seo\\MetaCollector' => __DIR__ . '/../..' . '/src/Seo/MetaCollector.php',
         'ZeroLingua\\Seo\\MetaTemplateTranslator' => __DIR__ . '/../..' . '/src/Seo/MetaTemplateTranslator.php',
+        'ZeroLingua\\Seo\\OriginalOnly' => __DIR__ . '/../..' . '/src/Seo/OriginalOnly.php',
         'ZeroLingua\\Seo\\SeoPlugin' => __DIR__ . '/../..' . '/src/Seo/SeoPlugin.php',
         'ZeroLingua\\Seo\\SiteTemplates' => __DIR__ . '/../..' . '/src/Seo/SiteTemplates.php',
         'ZeroLingua\\Seo\\Sitemap' => __DIR__ . '/../..' . '/src/Seo/Sitemap.php',
@@ -318,6 +329,7 @@ class ComposerStaticInit50d0bc578d6b6839c96cb11903c09891
         'ZeroLingua\\Seo\\SourceOnlyMemo' => __DIR__ . '/../..' . '/src/Seo/SourceOnlyMemo.php',
         'ZeroLingua\\Seo\\SourceOnlyStore' => __DIR__ . '/../..' . '/src/Seo/SourceOnlyStore.php',
         'ZeroLingua\\Seo\\StoreRepair' => __DIR__ . '/../..' . '/src/Seo/StoreRepair.php',
+        'ZeroLingua\\Seo\\TitleVariables' => __DIR__ . '/../..' . '/src/Seo/TitleVariables.php',
         'ZeroLingua\\Setup\\Card' => __DIR__ . '/../..' . '/src/Setup/Card.php',
         'ZeroLingua\\Setup\\Packs' => __DIR__ . '/../..' . '/src/Setup/Packs.php',
         'ZeroLingua\\Setup\\Setup' => __DIR__ . '/../..' . '/src/Setup/Setup.php',
@@ -330,6 +342,7 @@ class ComposerStaticInit50d0bc578d6b6839c96cb11903c09891
         'ZeroLingua\\Store\\LanguageRename' => __DIR__ . '/../..' . '/src/Store/LanguageRename.php',
         'ZeroLingua\\Store\\MemoryState' => __DIR__ . '/../..' . '/src/Store/MemoryState.php',
         'ZeroLingua\\Store\\Ownership' => __DIR__ . '/../..' . '/src/Store/Ownership.php',
+        'ZeroLingua\\Store\\PackLook' => __DIR__ . '/../..' . '/src/Store/PackLook.php',
         'ZeroLingua\\Store\\ParagraphRuns' => __DIR__ . '/../..' . '/src/Store/ParagraphRuns.php',
         'ZeroLingua\\Store\\PostAbsent' => __DIR__ . '/../..' . '/src/Store/PostAbsent.php',
         'ZeroLingua\\Store\\Primer' => __DIR__ . '/../..' . '/src/Store/Primer.php',
@@ -343,6 +356,7 @@ class ComposerStaticInit50d0bc578d6b6839c96cb11903c09891
         'ZeroLingua\\Store\\Schema' => __DIR__ . '/../..' . '/src/Store/Schema.php',
         'ZeroLingua\\Store\\SearchClause' => __DIR__ . '/../..' . '/src/Store/SearchClause.php',
         'ZeroLingua\\Store\\SearchIndexStore' => __DIR__ . '/../..' . '/src/Store/SearchIndexStore.php',
+        'ZeroLingua\\Store\\ServingPack' => __DIR__ . '/../..' . '/src/Store/ServingPack.php',
         'ZeroLingua\\Store\\ServingReader' => __DIR__ . '/../..' . '/src/Store/ServingReader.php',
         'ZeroLingua\\Store\\SetAside' => __DIR__ . '/../..' . '/src/Store/SetAside.php',
         'ZeroLingua\\Store\\SourceRows' => __DIR__ . '/../..' . '/src/Store/SourceRows.php',
@@ -435,9 +449,9 @@ class ComposerStaticInit50d0bc578d6b6839c96cb11903c09891
     public static function getInitializer(ClassLoader $loader)
     {
         return \Closure::bind(function () use ($loader) {
-            $loader->prefixLengthsPsr4 = ComposerStaticInit50d0bc578d6b6839c96cb11903c09891::$prefixLengthsPsr4;
-            $loader->prefixDirsPsr4 = ComposerStaticInit50d0bc578d6b6839c96cb11903c09891::$prefixDirsPsr4;
-            $loader->classMap = ComposerStaticInit50d0bc578d6b6839c96cb11903c09891::$classMap;
+            $loader->prefixLengthsPsr4 = ComposerStaticInita308cec79a1ec441b7de26fedeb89a03::$prefixLengthsPsr4;
+            $loader->prefixDirsPsr4 = ComposerStaticInita308cec79a1ec441b7de26fedeb89a03::$prefixDirsPsr4;
+            $loader->classMap = ComposerStaticInita308cec79a1ec441b7de26fedeb89a03::$classMap;
 
         }, null, ClassLoader::class);
     }

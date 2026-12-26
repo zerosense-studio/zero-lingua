@@ -144,7 +144,7 @@ final class MetaTemplateTranslator {
 	 * readers below. Both spellings, because the plugins do not agree: `%%name%%`
 	 * (SEOPress, Yoast, older Rank Math) and `%name%` (current Rank Math).
 	 */
-	private const VAR_RE = '/%%[^%\s]+%%|%[A-Za-z][A-Za-z0-9_]*%/';
+	private const VAR_RE = '/%%[^%\s]+%%|%[A-Za-z][A-Za-z0-9_]*(?:\([^%()]*\))?%/';
 
 	/**
 	 * The template variables in a string, as a sorted multiset: a dropped or invented variable prints literally in

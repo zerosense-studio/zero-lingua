@@ -39,7 +39,7 @@ final class Switcher {
 
 	public function register(): void {
 		add_filter( 'etch/dynamic_data/option', array( $this, 'dynamicData' ) );
-		add_filter( 'render_block', array( $this, 'sayLanguage' ), 10, 2 );
+		add_filter( 'render_block_etch/loop', array( $this, 'sayLanguage' ), 10, 2 );
 		add_shortcode( 'zero_lingua_switcher', array( $this, 'shortcode' ) );
 		if ( 'float' === SiteOptions::switcher()['position'] ) {
 			add_action( 'wp_enqueue_scripts', array( $this, 'enqueueFloating' ) );
@@ -188,7 +188,7 @@ final class Switcher {
 		// The query is read only when the site keeps some parameter (SwitcherQuery). On a
 		// WooCommerce endpoint (paying an order) it is the same page: every parameter, `key` too.
 		$endpoint = self::wooEndpoint();
-		$keep     = SwitcherQuery::names();
+		$keep     = SwitcherQuery::kept();
 		$query    = array() !== $keep || null !== $endpoint ? (array) wp_unslash( $_GET ) : array(); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read to carry, as the visitor typed it; every value is escaped where the link is printed.
 		$keep     = null !== $endpoint ? array_keys( $query ) : $keep;
 		foreach ( $this->registry->enabled() as $lang ) {

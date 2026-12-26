@@ -19,6 +19,7 @@ use ZeroLingua\AI\Usage;
 use ZeroLingua\Core\Hooks;
 use ZeroLingua\Blocks\BlockFormats;
 use ZeroLingua\Core\Persisted;
+use ZeroLingua\Core\Retry;
 use ZeroLingua\Core\SiteOptions;
 use ZeroLingua\IO\StylePack;
 use ZeroLingua\Seo\StoreRepair;
@@ -125,8 +126,13 @@ final class Settings {
 				'visitorApart'      => SiteOptions::visitorApart(),
 				'foreignDefault'    => SiteOptions::foreignDefault(),
 				'exclusions'        => SiteOptions::seamExclusions(),
+				'liveAnswers'       => SiteOptions::liveAnswers(),
+				'liveTexts'         => SiteOptions::liveTexts(),
+				'liveFailed'        => array_map( static fn( array $why ): string => $why[1], \ZeroLingua\Live\LiveTexts::stored()['failed'] ),
 				'neverFields'       => SiteOptions::neverFields(),
 				'neverFieldChoices' => $this->neverFieldChoices(),
+				'originalOnly'      => SiteOptions::originalOnly(),
+				'originalOnlyChoices' => SiteOptions::originalOnlyChoices(),
 				'langFields'        => \ZeroLingua\LangMeta\Fields::configured(),
 				'langFieldChoices'  => \ZeroLingua\LangMeta\Fields::choices(),
 				'optionTexts'       => OptionTextChoices::configured(),
@@ -220,7 +226,7 @@ final class Settings {
 			if ( '' === $k || str_starts_with( $k, '_' ) || isset( $per_lang[ $k ] ) ) {
 				continue;
 			}
-			if ( \ZeroLingua\Seo\SeoPlugin::ownsMetaPath( $k ) || 1 === preg_match( '/^(?:slim_seo|rank_math|yoast|seopress|aioseo|autodescription|etch_|wp_)/i', $k ) ) {
+			if ( \ZeroLingua\Seo\SeoPlugin::ownsMetaPath( $k ) || \ZeroLingua\Frontend\DynamicFields::isNoTextMeta( 'meta', $k ) || 1 === preg_match( '/^(?:etch_|wp_)/i', $k ) ) {
 				continue;
 			}
 			$sample = (string) ( $stats[ $k ]['sample'] ?? '' );
@@ -246,14 +252,18 @@ final class Settings {
 	 * @return array<string,mixed> fresh snapshot
 	 */
 	public function saveSiteOptions( array $changes ): array {
-		$bar = array( SiteOptions::browserBar(), SiteOptions::returnBar(), SiteOptions::foreignDefault() );
+		$bar = array( SiteOptions::browserBar(), SiteOptions::returnBar(), SiteOptions::foreignDefault(), SiteOptions::liveAnswers(), SiteOptions::liveTexts() );
 		$sw  = SiteOptions::switcher();
-		$lm  = array( SiteOptions::langMeta(), SiteOptions::langMetaTypes() );
+		$lm  = array( SiteOptions::langMeta(), SiteOptions::langMetaTypes(), SiteOptions::originalOnly() );
+		array_key_exists( 'original_only', $changes ) && Retry::open( Retry::TERMS ); // a process that dies here leaves the note
 		SiteOptions::save( $changes );
-		// BrowserBar, Switcher, foreignDefault and per-language meta affect served pages site-wide: purge once when changed.
-		if ( $bar !== array( SiteOptions::browserBar(), SiteOptions::returnBar(), SiteOptions::foreignDefault() ) || $sw !== SiteOptions::switcher() || $lm !== array( SiteOptions::langMeta(), SiteOptions::langMetaTypes() ) ) {
+		// BrowserBar, Switcher, foreignDefault, per-language meta and what is kept in the original affect served pages site-wide: purge once when changed.
+		if ( $bar !== array( SiteOptions::browserBar(), SiteOptions::returnBar(), SiteOptions::foreignDefault(), SiteOptions::liveAnswers(), SiteOptions::liveTexts() ) || $sw !== SiteOptions::switcher() || $lm !== array( SiteOptions::langMeta(), SiteOptions::langMetaTypes(), SiteOptions::originalOnly() ) ) {
 			\ZeroLingua\Seam\PassMemo::stale();
 			( new \ZeroLingua\Frontend\CachePurge( $this->registry, $this->tm ) )->purgeAll();
+		}
+		if ( $lm[2] !== SiteOptions::originalOnly() ) { // the addresses of what is now kept, or no longer, off this request
+			Retry::later( Retry::TERMS, '' );
 		}
 		return $this->snapshot();
 	}
@@ -362,7 +372,7 @@ final class Settings {
 	 */
 	public function setHtmlSeamMode( string $mode ): array {
 		if ( ! ( new Mode() )->save( $mode ) ) {
-			return $this->snapshot() + array( 'refused' => __( 'That is not a setting the HTML layer has.', 'zero-lingua' ) );
+			return $this->snapshot() + array( 'refused' => __( 'That is not a setting for text from other plugins.', 'zero-lingua' ) );
 		}
 		return $this->snapshot();
 	}

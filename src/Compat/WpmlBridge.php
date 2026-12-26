@@ -40,6 +40,9 @@ final class WpmlBridge {
 	/** @var \Closure(string,string):string the public text door, zero_lingua_text( $value, $group ) */
 	private \Closure $text;
 
+	/** @var \Closure(string,string):void register-only door, CodeStrings::registerText( $value, $group ) */
+	private \Closure $register;
+
 	/** @var \Closure(array<string,mixed>):string|null the language switcher's renderer */
 	private ?\Closure $switcher;
 
@@ -54,6 +57,7 @@ final class WpmlBridge {
 	 * @param callable(string,string):string|null $text   the text door, zero_lingua_text() by default (injectable for the unit tests)
 	 * @param callable(array<string,mixed>):string|null $switcher the language switcher's renderer, Frontend\Switcher::render();
 	 *                                                  none, and `wpml_add_language_selector` prints nothing
+	 * @param callable(string,string):void|null   $register register-only door, CodeStrings::registerText() by default
 	 */
 	public function __construct(
 		private readonly Registry $registry,
@@ -63,12 +67,22 @@ final class WpmlBridge {
 		?callable $define = null,
 		?callable $text = null,
 		?callable $switcher = null,
-		private readonly ?Availability $availability = null
+		private readonly ?Availability $availability = null,
+		?callable $register = null
 	) {
 		$this->switcher = null !== $switcher ? \Closure::fromCallable( $switcher ) : null;
-		$this->text   = null !== $text
+		$this->text     = null !== $text
 			? \Closure::fromCallable( $text )
 			: static fn( string $value, string $group ): string => ( function_exists( 'zero_lingua_text' ) ? zero_lingua_text( $value, $group ) : $value );
+		$this->register = null !== $register
+			? \Closure::fromCallable( $register )
+			: ( null !== $text
+				? static function ( string $value, string $group ) use ( $text ): void {
+					$text( $value, $group );
+				}
+				: static function ( string $value, string $group ): void {
+					\ZeroLingua\Frontend\CodeStrings::published()?->registerText( $value, $group );
+				} );
 		$this->define = null !== $define
 			? \Closure::fromCallable( $define )
 			: static function ( string $name, string $value ): void {
@@ -274,7 +288,7 @@ final class WpmlBridge {
 			return;
 		}
 		$group = is_string( $context ) ? $context : '';
-		( $this->text )( $value, $group );
+		( $this->register )( $value, $group );
 		// A name WPML registered, registered now with another text, is that text's from here on: WPML
 		// stores it and stops serving the old one's translations (they «need update»).
 		$names       = $this->names();

@@ -196,26 +196,22 @@ final class PanelRepaint {
 			$all_runs = array_merge( $all_runs, $item['runs'] );
 		}
 		$all_runs = array_values( array_unique( $all_runs ) );
-		$run_tr   = $this->tm->rows()->translationsForHashes( $all_runs );
-		$run_meta = $this->tm->rows()->translationMetaForHashes( $all_runs );
 		$run_lock = array_fill_keys( $this->tm->sources()->lockedAmong( $all_runs, '' ), true );
-		$own_tr   = $this->tm->rows()->translationsForHashes( array_keys( $out ) );
+		$tr_rows  = $this->tm->rows()->translationRowsForHashes( array_merge( $all_runs, array_keys( $out ) ) );
 		// What the children's fallback prints for a run in a language: its translation
 		// when the source is not locked and the row is in a served state, else null —
 		// and compose() keeps the source bytes for a null.
-		$serves = static function ( string $run_hash, string $lang ) use ( $run_tr, $run_meta, $run_lock ): ?string {
-			if ( isset( $run_lock[ $run_hash ] ) || ! isset( $run_tr[ $run_hash ][ $lang ] ) ) {
+		$serves = static function ( string $run_hash, string $lang ) use ( $tr_rows, $run_lock ): ?string {
+			$row = $tr_rows[ $run_hash ][ $lang ] ?? null;
+			if ( null === $row || isset( $run_lock[ $run_hash ] ) || ! TranslationMemory::isApprovedState( (string) $row['review'] ) ) {
 				return null;
 			}
-			if ( ! TranslationMemory::isApprovedState( (string) ( $run_meta[ $run_hash ][ $lang ]['review'] ?? '' ) ) ) {
-				return null;
-			}
-			return (string) $run_tr[ $run_hash ][ $lang ];
+			return (string) $row['text'];
 		};
 		foreach ( $out as $hash => $item ) {
 			$langs = array();
 			foreach ( $item['runs'] as $run_hash ) {
-				foreach ( array_keys( $run_tr[ $run_hash ] ?? array() ) as $lang ) {
+				foreach ( array_keys( $tr_rows[ $run_hash ] ?? array() ) as $lang ) {
 					$langs[ (string) $lang ] = true;
 				}
 			}
@@ -228,9 +224,9 @@ final class PanelRepaint {
 				$recalls  = 0;
 				$recalled = $paragraph->compose(
 					$found[ $hash ]['block'],
-					static function ( string $path ) use ( $by_path, $lang, $run_tr, $run_lock, &$recalls ): ?string {
+					static function ( string $path ) use ( $by_path, $lang, $tr_rows, $run_lock, &$recalls ): ?string {
 						$run_hash = $by_path[ $path ] ?? '';
-						$text     = '' !== $run_hash && ! isset( $run_lock[ $run_hash ] ) ? (string) ( $run_tr[ $run_hash ][ $lang ] ?? '' ) : '';
+						$text     = '' !== $run_hash && ! isset( $run_lock[ $run_hash ] ) ? (string) ( $tr_rows[ $run_hash ][ $lang ]['text'] ?? '' ) : '';
 						if ( '' === trim( $text ) ) {
 							return null;
 						}
@@ -240,10 +236,10 @@ final class PanelRepaint {
 				);
 				// …left out when it says what the composed row says, under the key's own rule
 				// (Consistency::recallOffered), not byte for byte: attributes may differ.
-				if ( null !== $recalled && $recalls > 0 && Consistency::recallOffered( (string) $recalled['html'], (string) ( $own_tr[ $hash ][ $lang ] ?? '' ) ) ) {
+				if ( null !== $recalled && $recalls > 0 && Consistency::recallOffered( (string) $recalled['html'], (string) ( $tr_rows[ $hash ][ $lang ]['text'] ?? '' ) ) ) {
 					$out[ $hash ]['recalled'][ $lang ] = (string) $recalled['html'];
 				}
-				if ( isset( $own_tr[ $hash ][ $lang ] ) ) {
+				if ( isset( $tr_rows[ $hash ][ $lang ] ) ) {
 					continue; // the composed row speaks for itself in this language
 				}
 				$by_path     = $run_units[ $hash ];
@@ -271,12 +267,11 @@ final class PanelRepaint {
 		// approve holds these back and says so (`held`); approving the row alone stays open.
 		// Derived, never stored.
 		$run_rows = $this->tm->rows()->sourcesForHashes( $all_runs );
-		$own_meta = $this->tm->rows()->translationMetaForHashes( array_keys( $out ) );
 		foreach ( $out as $hash => $item ) {
 			$names = array();
 			foreach ( $found[ $hash ]['runs'] as $run ) {
 				$run_hash = $run_units[ $hash ][ (string) $run['path'] ] ?? '';
-				if ( '' === $run_hash || ! isset( $run_rows[ $run_hash ] ) || isset( $run_lock[ $run_hash ] ) || ! empty( $run_tr[ $run_hash ] ) ) {
+				if ( '' === $run_hash || ! isset( $run_rows[ $run_hash ] ) || isset( $run_lock[ $run_hash ] ) || ! empty( $tr_rows[ $run_hash ] ) ) {
 					continue;
 				}
 				$names[] = (string) $run['text'];
@@ -284,12 +279,12 @@ final class PanelRepaint {
 			if ( array() === $names ) {
 				continue;
 			}
-			foreach ( $own_tr[ $hash ] ?? array() as $lang => $text ) {
-				if ( TranslationMemory::isApprovedState( (string) ( $own_meta[ $hash ][ $lang ]['review'] ?? '' ) ) ) {
+			foreach ( $tr_rows[ $hash ] ?? array() as $lang => $row ) {
+				if ( TranslationMemory::isApprovedState( (string) $row['review'] ) ) {
 					continue;
 				}
 				foreach ( $names as $name ) {
-					if ( Consistency::occurrences( (string) $text, $name ) > 0 ) {
+					if ( Consistency::occurrences( (string) $row['text'], $name ) > 0 ) {
 						$out[ $hash ]['holed'][] = (string) $lang;
 						break;
 					}
@@ -328,13 +323,18 @@ final class PanelRepaint {
 	public function repaint( int $post_id ): array {
 		$post   = get_post( $post_id );
 		$blocks = $post ? array_values( parse_blocks( (string) $post->post_content ) ) : array();
+		$refs   = array();
+		foreach ( $this->extractor->componentRefs( $blocks ) as $ref ) {
+			if ( get_post( $ref ) ) {
+				$refs[] = (int) $ref;
+			}
+		}
+		$this->hub->rows()->primePostRows( array_merge( array( $post_id ), $refs ), $this->hub->rows()->nonDefault() );
 
 		$items   = array();
 		$items[] = array( 'id' => $post_id, 'kind' => 'post', 'langs' => $this->itemLangs( $post_id, 'post' ) );
-		foreach ( $this->extractor->componentRefs( $blocks ) as $ref ) {
-			if ( get_post( $ref ) ) {
-				$items[] = array( 'id' => $ref, 'kind' => 'component', 'langs' => $this->itemLangs( $ref, 'component' ) );
-			}
+		foreach ( $refs as $ref ) {
+			$items[] = array( 'id' => $ref, 'kind' => 'component', 'langs' => $this->itemLangs( $ref, 'component' ) );
 		}
 		foreach ( $this->extractor->loopIds( $blocks ) as $loop_id ) {
 			$items[] = array( 'id' => (string) $loop_id, 'kind' => 'loop', 'langs' => $this->itemLangs( (string) $loop_id, 'loop' ) );
@@ -387,10 +387,11 @@ final class PanelRepaint {
 		// 5 times per repaint. Parse once, count per language (completenessOf).
 		$own_hashes  = self::isOwnerless( $kind ) ? $this->itemHashes( $id, $kind ) : array();
 		$post_hashes = self::isOwnerless( $kind ) ? array() : $this->status->postHashes( (int) $id );
-		foreach ( ReviewerInvite::scopeLanguages( $this->registry, $this->registry->enabled() ) as $lang ) {
-			if ( ! empty( $lang['default'] ) ) {
-				continue;
-			}
+		$langs       = array_values( array_filter( ReviewerInvite::scopeLanguages( $this->registry, $this->registry->enabled() ), static fn( array $l ): bool => empty( $l['default'] ) ) );
+		if ( self::isOwnerless( $kind ) && array() !== $own_hashes && array() !== $langs ) {
+			$this->status->primeHashes( $own_hashes, array_map( static fn( array $l ): string => is_scalar( $l['code'] ?? null ) ? (string) $l['code'] : '', $langs ) );
+		}
+		foreach ( $langs as $lang ) {
 			$code = is_scalar( $lang['code'] ?? null ) ? (string) $lang['code'] : '';
 			if ( self::isOwnerless( $kind ) ) {
 				// completenessOf, exactly like Hub::loopItem / termItem / menuItem: the
@@ -398,7 +399,7 @@ final class PanelRepaint {
 				// writes drafts, so an AI-translated container went green here while
 				// /es/ still rendered source) plus the machine-value and lock discounts.
 				// No post id: a container owns no SEO meta, so there is no orphan to drop.
-				$c = $this->status->completenessOf( $own_hashes, $code );
+				$c = $this->status->completenessOf( $own_hashes, $code, 0, 'term' === $kind ? (int) $id : 0 );
 			} else {
 				$pg = 'post' === $kind ? $this->status->pageHashes( (int) $id, $code ) : array( $post_hashes, true ); // L25803
 				$c  = $this->status->completenessOf( $pg[0], $code, (int) $id );

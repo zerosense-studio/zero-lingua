@@ -144,6 +144,22 @@ final class TextIndex {
 		self::writeSummary( $summary );
 	}
 
+	/** Somebody else wrote the corrections' rows (PackLook::expire()): the compiled file of every domain is of before. */
+	public static function restamp(): void {
+		if ( array() === self::domains() ) {
+			return;
+		}
+		Lock::around(
+			'zl_text_index_',
+			static function (): void {
+				self::fresh( self::SUMMARY );
+				$summary            = self::summary();
+				$summary['gettext'] = array_map( static fn( array $line ): array => array_fill_keys( array_keys( $line ), self::stamp( $line ) ), $summary['gettext'] );
+				self::writeSummary( $summary );
+			}
+		);
+	}
+
 	/**
 	 * The domains with an index of their own on this site, from the summary.
 	 *

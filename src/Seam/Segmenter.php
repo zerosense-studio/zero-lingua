@@ -48,7 +48,7 @@ final class Segmenter {
 	 *
 	 * @var array<string,true>
 	 */
-	private const VOID = array(
+	public const VOID = array(
 		'area' => true, 'base' => true, 'br' => true, 'col' => true, 'embed' => true, 'hr' => true, 'img' => true,
 		'input' => true, 'link' => true, 'meta' => true, 'source' => true, 'track' => true, 'wbr' => true,
 	);
@@ -137,6 +137,12 @@ final class Segmenter {
 	 */
 	private ?array $exclusions = null;
 
+	/** @var array<string,true> Excluded classes matching any tag, built alongside $exclusions. */
+	private array $excl_any = array();
+
+	/** @var array<string,array<string,true>> tag => excluded classes, built alongside $exclusions. */
+	private array $excl_by_tag = array();
+
 	/**
 	 * The list the caller handed over, or null: the site's, asked when a pass first needs it.
 	 *
@@ -193,6 +199,15 @@ final class Segmenter {
 			 */
 			$this->user_content = (bool) Hooks::filter( 'zero_lingua/html_seam_visitor_content', \ZeroLingua\Core\SiteOptions::visitorApart() );
 		}
+		$this->excl_any    = array();
+		$this->excl_by_tag = array();
+		foreach ( $exclusions as $entry ) {
+			if ( '' === $entry[0] ) {
+				$this->excl_any[ $entry[1] ] = true;
+			} else {
+				$this->excl_by_tag[ $entry[0] ][ $entry[1] ] = true;
+			}
+		}
 		if ( $this->user_content ) {
 			// Part of what a pass is keyed on (Seam\PassMemo), as the class entries are.
 			$exclusions[] = array( '', '@user-content' );
@@ -240,9 +255,10 @@ final class Segmenter {
 		if ( ! class_exists( '\WP_HTML_Tag_Processor' ) ) {
 			return array();
 		}
-		$exclusions = $this->resolved(); // …and with them, whether visitors' words go apart
-		$processor  = new Tokens( $html );
-		$segments  = array();
+		$this->resolved(); // …and with them, whether visitors' words go apart
+		$has_zl_text = str_contains( $html, 'data-zl-text-' );
+		$processor   = new Tokens( $html );
+		$segments    = array();
 		/** @var RunBox|null $run */
 		$run       = null;
 		$skip      = null;
@@ -292,10 +308,6 @@ final class Segmenter {
 					$in_head = false;
 				}
 
-				// ONE READ OF THE TAG'S ATTRIBUTES, and only of the ones it carries: asking
-				// get_attribute() per rule on every opening tag dominates the segmentation.
-				$read = $closer ? array() : self::read( $processor );
-
 				// THE BODY AND THE REGION CLOSE (or nest) by name, before anything else reads the tag.
 				if ( null !== $body && $tag === $body['tag'] && ! $void ) {
 					if ( ! $closer ) {
@@ -330,8 +342,19 @@ final class Segmenter {
 					}
 				}
 
-				$classes = $closer ? array() : self::classMap( $read );
-				if ( ! $closer && ( isset( $this->opaque[ $tag ] ) || self::refuses( $read ) || self::refusedById( $read ) || self::hasClass( $classes, self::COOKIE_NAME_CLASSES ) || self::excluded( $classes, $tag, $exclusions ) ) ) {
+				if ( $closer ) {
+					if ( isset( $this->break[ $tag ] ) ) {
+						self::flush( $html, $run, $open, $segments );
+						continue;
+					}
+					[ $start, $length ] = $processor->span();
+					if ( $start >= 0 ) {
+						self::inline( $run, $start, $length, true, $void );
+					}
+					continue;
+				}
+
+				if ( isset( $this->opaque[ $tag ] ) ) {
 					self::flush( $html, $run, $open, $segments );
 					if ( ! $void && ! isset( self::SELF_CONTAINED[ $tag ] ) ) {
 						$skip = array(
@@ -342,69 +365,78 @@ final class Segmenter {
 					continue;
 				}
 
-				// …AND OPEN: a region (the element that holds reviews), a body inside it, or a body
-				// marked on its own (`itemprop="reviewBody"`), which is both at once.
-				if ( ! $closer && ! $void && $this->user_content && null === $body ) {
-					$is_body = self::isUserContentBody( $read, $classes, null !== $region );
-					if ( null === $region && ( $is_body || $this->isUserContentRegion( $read, $classes ) ) ) {
+				// ONE READ OF THE TAG'S ATTRIBUTES, and only of the ones it carries: asking
+				// get_attribute() per rule on every opening tag dominates the segmentation.
+				$read = self::read( $processor, $has_zl_text );
+
+				if ( array() !== $read ) {
+					$classes = isset( $read['class'] ) ? self::classMap( $read ) : array();
+					if (
+						self::refuses( $read )
+						|| self::refusedById( $read )
+						|| ( array() !== $classes && ( self::hasClass( $classes, self::COOKIE_NAME_CLASSES ) || $this->isExcluded( $classes, $tag ) ) )
+					) {
 						self::flush( $html, $run, $open, $segments );
-						$region = array(
-							'tag'   => $tag,
-							'depth' => 0,
-						);
+						if ( ! $void && ! isset( self::SELF_CONTAINED[ $tag ] ) ) {
+							$skip = array(
+								'tag'   => $tag,
+								'depth' => 0,
+							);
+						}
+						continue;
 					}
-					if ( $is_body ) {
-						self::flush( $html, $run, $open, $segments );
-						$body = array(
-							'tag'   => $tag,
-							'depth' => 0,
-							'from'  => count( $segments ),
-						);
+
+					// …AND OPEN: a region (the element that holds reviews), a body inside it, or a body
+					// marked on its own (`itemprop="reviewBody"`), which is both at once.
+					if ( ! $void && $this->user_content && null === $body && ( array() !== $classes || isset( $read['itemprop'] ) || isset( $read['itemtype'] ) ) ) {
+						$is_body = self::isUserContentBody( $read, $classes, null !== $region );
+						if ( null === $region && ( $is_body || $this->isUserContentRegion( $read, $classes ) ) ) {
+							self::flush( $html, $run, $open, $segments );
+							$region = array(
+								'tag'   => $tag,
+								'depth' => 0,
+							);
+						}
+						if ( $is_body ) {
+							self::flush( $html, $run, $open, $segments );
+							$body = array(
+								'tag'   => $tag,
+								'depth' => 0,
+								'from'  => count( $segments ),
+							);
+						}
 					}
+				}
+
+				if ( isset( $this->break[ $tag ] ) ) {
+					self::flush( $html, $run, $open, $segments );
+					$open = $tag;
+					if ( array() === $read ) {
+						continue;
+					}
+					if ( 'meta' === $tag ) {
+						if ( isset( $read['content'] ) && ( isset( $read['property'] ) || isset( $read['name'] ) ) ) {
+							[ $start, $length ] = $processor->span();
+							if ( $start >= 0 ) {
+								self::pushMeta( $read, $html, $start, $length, $segments );
+							}
+						}
+						continue;
+					}
+					if ( ! $in_head && ( null === $region || null !== $body ) && ( 'input' !== $tag || ! isset( $read['type'] ) || 'hidden' !== strtolower( (string) $read['type'] ) ) ) {
+						self::pushTagAttrs( $read, $processor, $html, $tag, $has_zl_text, $segments );
+					}
+					continue;
 				}
 
 				[ $start, $length ] = $processor->span();
 				if ( $start < 0 ) {
 					continue;
 				}
+				self::inline( $run, $start, $length, false, $void );
 
-				if ( isset( $this->break[ $tag ] ) ) {
-					self::flush( $html, $run, $open, $segments );
-					if ( ! $closer ) {
-						$open = $tag;
-					}
-				} else {
-					self::inline( $run, $start, $length, $closer, $void );
-				}
-
-				if ( $closer ) {
-					continue;
-				}
-				if ( 'meta' === $tag ) {
-					// A prose meta outside `<head>` is still a prose meta; an `og:` tag in
-					// the body is invalid HTML that browsers and crawlers both accept.
-					self::pushMeta( $read, $html, $start, $length, $segments );
-					continue;
-				}
-				if ( $in_head ) {
-					continue;
-				}
-				if ( 'input' === $tag && 'hidden' === strtolower( (string) ( $read['type'] ?? null ) ) ) {
-					continue;
-				}
-				if ( null !== $region && null === $body ) {
-					continue; // a reviewer's name, a date, an avatar's alt: no text of anybody's
-				}
-				foreach ( self::ATTRS as $attr ) {
-					if ( isset( $read[ $attr ] ) ) {
-						self::pushAttr( $read[ $attr ], $html, $start, $length, $tag, $attr, $segments );
-					}
-				}
-				foreach ( $read as $attr => $val ) {
-					$attr_name = (string) $attr;
-					if ( str_starts_with( $attr_name, 'data-zl-text-' ) && \ZeroLingua\Translate\Extractor::isZlTextAttr( $attr_name ) ) {
-						self::pushAttr( $val, $html, $start, $length, $tag, $attr_name, $segments );
-					}
+				if ( array() !== $read && ! $in_head && ( null === $region || null !== $body ) && ( 'input' !== $tag || ! isset( $read['type'] ) || 'hidden' !== strtolower( (string) $read['type'] ) ) ) {
+					self::pushTagAttrs( $read, $processor, $html, $tag, $has_zl_text, $segments, $start, $length );
 				}
 				continue;
 			}
@@ -450,11 +482,15 @@ final class Segmenter {
 	 *
 	 * @return array<string,string|true>
 	 */
-	private static function read( Tokens $processor ): array {
+	private static function read( Tokens $processor, bool $has_zl_text ): array {
+		$names = $processor->get_attribute_names_with_prefix( '' );
+		if ( null === $names || array() === $names ) {
+			return array();
+		}
 		$out = array();
-		foreach ( (array) $processor->get_attribute_names_with_prefix( '' ) as $name ) {
+		foreach ( $names as $name ) {
 			$key = (string) $name;
-			if ( isset( self::READ[ $key ] ) || ( str_starts_with( $key, 'data-zl-text-' ) && \ZeroLingua\Translate\Extractor::isZlTextAttr( $key ) ) ) {
+			if ( isset( self::READ[ $key ] ) || ( $has_zl_text && str_starts_with( $key, 'data-zl-text-' ) && \ZeroLingua\Translate\Extractor::isZlTextAttr( $key ) ) ) {
 				$value = $processor->get_attribute( $key );
 				if ( null !== $value ) {
 					$out[ $key ] = $value;
@@ -499,26 +535,29 @@ final class Segmenter {
 			return array();
 		}
 		$lower = strtolower( $class );
+		if ( false === strpbrk( $lower, " \t\n\r\f\v" ) ) {
+			return array( $lower => true );
+		}
 		$parts = false === strpbrk( $lower, "\t\n\r\f\v" ) ? explode( ' ', $lower ) : ( preg_split( '/\s+/', $lower, -1, PREG_SPLIT_NO_EMPTY ) ?: array() );
-		return array_fill_keys( array_filter( $parts, static fn( string $t ): bool => '' !== $t ), true );
+		$map   = array();
+		foreach ( $parts as $t ) {
+			if ( '' !== $t ) {
+				$map[ $t ] = true;
+			}
+		}
+		return $map;
 	}
 
 	/**
 	 * Does this opening tag match one of the site's `tag.class` / `.class` entries?
 	 *
-	 * @param array<string,true>                  $classes
-	 * @param array<int,array{0:string,1:string}> $exclusions resolved()
+	 * @param array<string,true> $classes
 	 */
-	private static function excluded( array $classes, string $tag, array $exclusions ): bool {
-		if ( array() === $classes || array() === $exclusions ) {
-			return false;
+	private function isExcluded( array $classes, string $tag ): bool {
+		if ( array() !== $this->excl_any && self::hasClass( $classes, $this->excl_any ) ) {
+			return true;
 		}
-		foreach ( $exclusions as $entry ) {
-			if ( ( '' === $entry[0] || $entry[0] === $tag ) && isset( $classes[ $entry[1] ] ) ) {
-				return true;
-			}
-		}
-		return false;
+		return isset( $this->excl_by_tag[ $tag ] ) && self::hasClass( $classes, $this->excl_by_tag[ $tag ] );
 	}
 
 	/**
@@ -530,15 +569,13 @@ final class Segmenter {
 	 * @param array<string,true>        $classes
 	 */
 	private function isUserContentRegion( array $read, array $classes ): bool {
-		$type = strtolower( (string) ( $read['itemtype'] ?? '' ) );
-		if ( '' !== $type && 1 === preg_match( '#schema\.org/(?:user)?(?:review|comment)\b#', $type ) ) {
+		if ( isset( $read['itemtype'] ) && is_string( $read['itemtype'] ) && 1 === preg_match( '#schema\.org/(?:user)?(?:review|comment)\b#i', $read['itemtype'] ) ) {
 			return true;
 		}
-		$prop = strtolower( (string) ( $read['itemprop'] ?? '' ) );
-		if ( '' !== $prop && 1 === preg_match( '/(?:^|\s)(?:review|comment)(?:\s|$)/', $prop ) ) {
+		if ( isset( $read['itemprop'] ) && is_string( $read['itemprop'] ) && 1 === preg_match( '/(?:^|\s)(?:review|comment)(?:\s|$)/i', $read['itemprop'] ) ) {
 			return true;
 		}
-		return self::hasClass( $classes, self::USER_CONTENT_CLASS_MAP );
+		return array() !== $classes && self::hasClass( $classes, self::USER_CONTENT_CLASS_MAP );
 	}
 
 	/**
@@ -549,11 +586,10 @@ final class Segmenter {
 	 * @param array<string,true>        $classes
 	 */
 	private static function isUserContentBody( array $read, array $classes, bool $in_region ): bool {
-		$prop = strtolower( (string) ( $read['itemprop'] ?? '' ) );
-		if ( '' !== $prop && 1 === preg_match( $in_region ? '/(?:^|\s)(?:reviewbody|commenttext|text|description)(?:\s|$)/' : '/(?:^|\s)(?:reviewbody|commenttext)(?:\s|$)/', $prop ) ) {
+		if ( isset( $read['itemprop'] ) && is_string( $read['itemprop'] ) && 1 === preg_match( $in_region ? '/(?:^|\s)(?:reviewbody|commenttext|text|description)(?:\s|$)/i' : '/(?:^|\s)(?:reviewbody|commenttext)(?:\s|$)/i', $read['itemprop'] ) ) {
 			return true;
 		}
-		return $in_region && self::hasClass( $classes, self::USER_CONTENT_BODY_MAP );
+		return $in_region && array() !== $classes && self::hasClass( $classes, self::USER_CONTENT_BODY_MAP );
 	}
 
 	/**
@@ -640,17 +676,20 @@ final class Segmenter {
 		if ( null !== $run['kid'] ) {
 			$run['kid']['end'] = $end;
 		}
-		if ( '' === trim( $raw ) ) {
+		$ltrimmed = ltrim( $raw );
+		if ( '' === $ltrimmed ) {
 			return;
 		}
-		$lead  = strlen( $raw ) - strlen( ltrim( $raw ) );
-		$trail = strlen( $raw ) - strlen( rtrim( $raw ) );
-		$first = $start + $lead;
-		$last  = $end - $trail;
+		$rtrimmed = rtrim( $raw );
+		$lead     = $length - strlen( $ltrimmed );
+		$trail    = $length - strlen( $rtrimmed );
+		$first    = $start + $lead;
+		$last     = $end - $trail;
+		$trimmed  = ( 0 === $lead && 0 === $trail ) ? $raw : substr( $raw, $lead, $length - $lead - $trail );
 		// Decoded once: `&mdash;` spells letters only as bytes, and served texts are characters.
-		$token = str_contains( $raw, '&' ) ? trim( html_entity_decode( $raw, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) : trim( $raw );
+		$token = str_contains( $trimmed, '&' ) ? trim( html_entity_decode( $trimmed, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) : $trimmed;
 		$needs = ! $run['letters'] || ( null !== $run['kid'] && ! $run['kid']['letters'] );
-		$alpha = $needs && 1 === preg_match( '/\p{L}/u', $token );
+		$alpha = $needs && ( false !== strpbrk( $token, 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ' ) || 1 === preg_match( '/\p{L}/u', $token ) );
 
 		if ( null === $run['kid'] ) {
 			// Non-blank text OUTSIDE every inline element: this run is prose, so rule 4
@@ -725,8 +764,9 @@ final class Segmenter {
 			return;
 		}
 		$piece   = substr( $html, $box['start'], $box['end'] - $box['start'] );
-		$lead    = strlen( $piece ) - strlen( ltrim( $piece ) );
-		$v_raw   = trim( $piece );
+		$ltrim   = ltrim( $piece );
+		$lead    = strlen( $piece ) - strlen( $ltrim );
+		$v_raw   = rtrim( $ltrim );
 		$m_start = $box['first'];
 		$m_len   = $box['last'] - $m_start;
 		if ( '' === $v_raw || $m_len <= 0 ) {
@@ -741,6 +781,38 @@ final class Segmenter {
 			'm_len'   => $m_len,
 			'tokens'  => $box['tokens'],
 		);
+	}
+
+	/**
+	 * @param array<string,string|true>      $read
+	 * @param array<int,array<string,mixed>> $segments
+	 */
+	private static function pushTagAttrs( array $read, Tokens $processor, string $html, string $tag, bool $has_zl_text, array &$segments, int $start = -1, int $length = 0 ): void {
+		$has_attr = isset( $read['alt'] ) || isset( $read['title'] ) || isset( $read['placeholder'] ) || isset( $read['aria-label'] );
+		if ( ! $has_attr && ! $has_zl_text ) {
+			return;
+		}
+		if ( $start < 0 ) {
+			[ $start, $length ] = $processor->span();
+			if ( $start < 0 ) {
+				return;
+			}
+		}
+		if ( $has_attr ) {
+			foreach ( self::ATTRS as $attr ) {
+				if ( isset( $read[ $attr ] ) ) {
+					self::pushAttr( $read[ $attr ], $html, $start, $length, $tag, $attr, $segments );
+				}
+			}
+		}
+		if ( $has_zl_text ) {
+			foreach ( $read as $attr => $val ) {
+				$attr_name = (string) $attr;
+				if ( str_starts_with( $attr_name, 'data-zl-text-' ) && \ZeroLingua\Translate\Extractor::isZlTextAttr( $attr_name ) ) {
+					self::pushAttr( $val, $html, $start, $length, $tag, $attr_name, $segments );
+				}
+			}
+		}
 	}
 
 	/**

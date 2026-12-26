@@ -94,6 +94,19 @@ if ( ! function_exists( 'zero_lingua_text' ) ) {
 	}
 }
 
+if ( ! function_exists( 'zero_lingua_register_texts' ) ) {
+	/**
+	 * Register static PHP strings in one batch without translating them (no TextGate/Resolver work).
+	 * Warm requests short-circuit in O(1); safe to call on `init` or `admin_init`.
+	 *
+	 * @param array<int|string,mixed> $texts Source strings to register; non-strings and empty values are ignored.
+	 * @param string                  $group Optional group name, or '' for none.
+	 */
+	function zero_lingua_register_texts( array $texts, string $group = '' ): void {
+		CodeStrings::published()?->registerTexts( $texts, $group );
+	}
+}
+
 if ( ! function_exists( 'zero_lingua_get_translation' ) ) {
 	/**
 	 * LOOK UP the stored translation of a string, without registering it: for generators (PDF, CSV) that read raw
@@ -149,7 +162,8 @@ if ( ! function_exists( 'zero_lingua_get_translation' ) ) {
 		// `plain` — the caller is not writing HTML. Same narrowing the dynamic-data
 		// seam uses: when the SOURCE carries no markup the answer is forced to text,
 		// which is both the shape the source arrived in and inert wherever it lands.
-		return $resolver->translateText( $text, $lang, false, false, null, true );
+		// '' and not null: a text of no place, which the page being served has no say in.
+		return $resolver->translateText( $text, $lang, false, false, '', true );
 	}
 }
 
@@ -338,7 +352,7 @@ if ( ! function_exists( 'zero_lingua_order_item_name' ) ) {
 		$texts    = new \ZeroLingua\Woo\OrderItemText(
 			Context::published() ?? new Context( $registry ),
 			// `plain`, as zero_lingua_get_translation() answers: a document is not HTML.
-			static fn( string $text, string $in ): ?string => $resolver->translateText( $text, $in, false, false, null, true )
+			static fn( string $text, string $in ): ?string => $resolver->translateText( $text, $in, false, false, '', true )
 		);
 		return $texts->nameIn( $name, $item, $lang ) ?? $name;
 	}
@@ -360,7 +374,8 @@ if ( ! function_exists( 'zero_lingua_post_title' ) ) {
 			return null;
 		}
 		$title = (string) $post->post_title;
-		return '' === $title ? '' : ( zero_lingua_get_translation( $title, $lang ) ?? $title );
+		// A post kept in the original has no other title.
+		return '' === $title || \ZeroLingua\Seo\OriginalOnly::covers( PostAbsent::POST, $post->ID ) ? $title : ( zero_lingua_get_translation( $title, $lang ) ?? $title );
 	}
 }
 
@@ -379,7 +394,7 @@ if ( ! function_exists( 'zero_lingua_post_search_text' ) ) {
 			return '';
 		}
 		$default_code = $registry->default()['code'] ?? '';
-		$texts        = $lang === ( is_scalar( $default_code ) ? (string) $default_code : '' ) ? \ZeroLingua\Store\SearchClause::sourceTexts( $id ) : \ZeroLingua\Store\SearchClause::servedTexts( $id, $lang );
+		$texts        = $lang === ( is_scalar( $default_code ) ? (string) $default_code : '' ) || \ZeroLingua\Seo\OriginalOnly::covers( PostAbsent::POST, $id ) ? \ZeroLingua\Store\SearchClause::sourceTexts( $id ) : \ZeroLingua\Store\SearchClause::servedTexts( $id, $lang );
 		return implode( "\n", array_filter( array_map( static fn( $text ): string => trim( html_entity_decode( wp_strip_all_tags( (string) preg_replace( Hasher::TOKEN_RE, ' ', (string) $text ) ), ENT_QUOTES, 'UTF-8' ) ), $texts ) ) );
 	}
 }

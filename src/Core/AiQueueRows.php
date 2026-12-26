@@ -76,7 +76,7 @@ final class AiQueueRows {
 	 * The runner's own row (counters, stop, last step) and nothing of the jobs: runFromAdmin() runs on every
 	 * manager's admin request and needs only `step` and `stopped`, while the job rows are a LIKE.
 	 *
-	 * @return array{done:int,skipped:int,refused:int,stopped:string,cause:string,retries:int,step:float,batch:string,retry_at:int}
+	 * @return array{done:int,skipped:int,refused:int,stopped:string,cause:string,retries:int,step:float,batch:string,retry_at:int,inside:string,died:string}
 	 */
 	public function row(): array {
 		$row = get_option( AiQueue::STATE_OPTION );
@@ -104,6 +104,10 @@ final class AiQueueRows {
 			// time, and it exists only while a transient cause is being waited out — see
 			// refuse() and saveState(). 0 = nothing to wait for.
 			'retry_at' => (int) ( $row['retry_at'] ?? 0 ),
+			// The job of the step running now, '' between steps: found by the next runner, which has
+			// the lock, its process died (AiQueue::runBatch()). `died` = the job that happened to once.
+			'inside'   => (string) ( $row['inside'] ?? '' ),
+			'died'     => (string) ( $row['died'] ?? '' ),
 		);
 	}
 
@@ -153,7 +157,7 @@ final class AiQueueRows {
 				'retries' => $int( 'retries' ),
 				'step'    => round( $step, 1 ),
 				'batch'   => $str( 'batch' ),
-			) + ( $waiting ? array( 'retry_at' => $retry_at ) : array() ) + ( array() === $finished ? array() : array( 'finished' => $finished ) ) + ( array() === $aside ? array() : array( 'aside' => array_values( $aside ) ) ),
+			) + ( $waiting ? array( 'retry_at' => $retry_at ) : array() ) + array_filter( array( 'inside' => $str( 'inside' ), 'died' => $str( 'died' ) ) ) + ( array() === $finished ? array() : array( 'finished' => $finished ) ) + ( array() === $aside ? array() : array( 'aside' => array_values( $aside ) ) ),
 			false
 		);
 	}

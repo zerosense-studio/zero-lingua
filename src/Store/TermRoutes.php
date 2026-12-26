@@ -16,12 +16,10 @@ use ZeroLingua\Core\Persisted;
 
 final class TermRoutes extends RouteTable {
 
-	protected const ID    = 'term_id';
-	protected const GROUP = 'zl_term_routes';
-	protected const GEN   = Persisted::TERM_ROUTES_GEN;
-
-	/** Whether the cross-request cache generation was already bumped this request. */
-	protected static bool $gen_bumped = false;
+	protected const ID        = 'term_id';
+	protected const GROUP     = 'zl_term_routes';
+	protected const GEN       = Persisted::TERM_ROUTES_GEN;
+	protected const PACK_KIND = 't';
 
 	protected static function table(): string {
 		return Schema::termRoutes();
@@ -38,8 +36,14 @@ final class TermRoutes extends RouteTable {
 	 * @param string[] $langs
 	 */
 	public function primeMissing( array $term_ids, array $langs ): void {
+		if ( null !== $this->routePack( false ) ) {
+			return;
+		}
 		$miss = $this->missingPairs( $term_ids, $langs );
 		if ( array() === $miss ) {
+			return;
+		}
+		if ( null !== $this->routePack( true ) ) {
 			return;
 		}
 		$ids = array();
@@ -148,6 +152,16 @@ final class TermRoutes extends RouteTable {
 	 * @return int[]
 	 */
 	public function lookupOld( string $lang, string $full_path ): array {
+		$pack = $this->routePack();
+		if ( null !== $pack ) {
+			if ( ! $pack['has_old'] ) {
+				return array();
+			}
+			$trimmed = trim( $full_path, '/' );
+			if ( isset( $pack['old'] ) && ( $pack['ascii'] || 0 === preg_match( '/[^\x00-\x7F]/', $trimmed ) ) ) {
+				return $pack['old'][ $lang ][ strtolower( $trimmed ) ] ?? array();
+			}
+		}
 		$sql = self::retiredSql( $lang, $full_path, false );
 		global $wpdb;
 		return null !== $sql ? array_map( 'intval', (array) $wpdb->get_col( $sql ) ) : array(); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery

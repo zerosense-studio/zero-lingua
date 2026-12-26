@@ -11,6 +11,7 @@ declare(strict_types=1);
 namespace ZeroLingua\Store;
 
 use ZeroLingua\Lang\ContentLanguages;
+use ZeroLingua\Seo\OriginalOnly;
 use ZeroLingua\Translate\Extractor;
 
 final class StatusCounts {
@@ -51,7 +52,7 @@ final class StatusCounts {
 		        GROUP BY sp.post_id
 		        HAVING ' . ( '' === $within ? "SUM( {$owed} ) " : 'owes ' ) . ( $done ? '= 0' : '> 0' );
 		$flags   = PostAbsent::flags();
-		$refused = static fn( string $id ): string => ( 0 !== ( $flags & PostAbsent::ROWS ) ? ( new PostAbsent() )->antiJoin( $id, $lang ) : '' )
+		$refused = static fn( string $id ): string => OriginalOnly::postClause( $id ) . ( 0 !== ( $flags & PostAbsent::ROWS ) ? ( new PostAbsent() )->antiJoin( $id, $lang ) : '' )
 			. ( 0 !== ( $flags & PostAbsent::WRITTEN ) ? (string) $wpdb->prepare( " AND NOT EXISTS ( SELECT 1 FROM {$wpdb->postmeta} zl_w WHERE zl_w.post_id = {$id} AND zl_w.meta_key = %s AND zl_w.meta_value = %s )", ContentLanguages::WRITTEN_META, $lang ) : '' ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 		// After the prepare: both pieces come prepared, and HAVING is the statement's last clause.
 		$own = (string) $wpdb->prepare( $sql, ...array_merge( array( $lang ), $type_args ) ) . $refused( 'sp.post_id' ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
